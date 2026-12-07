@@ -164,6 +164,14 @@ class AppConfig:
     OLLAMA_BASE_URL: str = env_str("OLLAMA_BASE_URL", "http://localhost:11434") or "http://localhost:11434"
     OLLAMA_MODEL: str = env_str("OLLAMA_MODEL", "llama3.1") or "llama3.1"
 
+    # OpenAI-compatible server (vLLM / TGI / llama.cpp-server / RHEL AI).
+    # EVALUATION path: set LLM_PROVIDER=openai (or =vllm) to route the agent here instead
+    # of Ollama. Base URL INCLUDES the /v1 suffix. vLLM ignores the key but the header must
+    # be present, so a placeholder is fine. Context length / model residency are vLLM
+    # server-launch flags (--max-model-len), not request options — see llm_service.py.
+    OPENAI_BASE_URL: str = env_str("OPENAI_BASE_URL", "http://localhost:8000/v1") or "http://localhost:8000/v1"
+    OPENAI_API_KEY: str = env_str("OPENAI_API_KEY", "EMPTY") or "EMPTY"
+
     # Tool-RAG (dynamic tool selection). Gated by flags.tool_rag_enabled.
     EMBED_MODEL: str = env_str("EMBED_MODEL", "nomic-embed-text") or "nomic-embed-text"
     EMBED_DIM: int = env_int("EMBED_DIM", 768) or 768               # nomic-embed-text = 768

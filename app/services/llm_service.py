@@ -390,13 +390,291 @@ class OllamaProvider:
                     yield ("done", chunk.get("done_reason", "stop"))
 
 
-# ── Singleton ─────────────────────────────────────────────────────────────────
+# ── OpenAI-compatible provider (vLLM / TGI / llama.cpp-server / RHEL AI) ───────
 
-_llm: OllamaProvider | None = None
+class OpenAIProvider:
+    """
+    OpenAI-compatible Chat Completions provider (POST {base}/chat/completions).
+
+    Targets any OpenAI-API inference server — primarily **vLLM** (EVALUATION: a
+    higher-concurrency engine pending gov approval), but equally TGI, llama.cpp's
+    server, or RHEL AI. Selected by LLM_PROVIDER=openai (or =vllm). Tool schemas
+    are the same OpenAI function-calling shape tool_registry already emits, so
+    there is no translation vs the Ollama path.
+
+    Differences from Ollama that matter here: context length and model residency
+    are vLLM *server-launch* flags (`vllm serve --max-model-len …`), NOT per-request
+    options — so there is no num_ctx / keep_alive; sampling is temperature +
+    max_tokens only. Streamed tool calls arrive as fragments (name on the first
+    delta, arguments in pieces, keyed by index) and are reassembled in stream_chat.
+    """
+
+    def __init__(self) -> None:
+        self._base = (cfg.OPENAI_BASE_URL or "http://localhost:8000/v1").rstrip("/")
+        self._model = cfg.LLM_MODEL
+        self._plabel = (cfg.LLM_PROVIDER or "openai").strip().lower()
+        self._client = httpx.AsyncClient(
+            timeout=cfg.LLM_TIMEOUT_SECONDS,
+            headers={"Authorization": f"Bearer {cfg.OPENAI_API_KEY or 'EMPTY'}"},
+        )
+        log.bind(func="OpenAIProvider").info(
+            f"OpenAI-compatible provider ready: {self._base}  model={self._model}  label={self._plabel}"
+        )
+
+    @property
+    def model(self) -> str:
+        """Live model — runtime_config override (from /admin) or the configured default."""
+        return runtime_config.get_str("LLM_MODEL") or self._model
+
+    def _options(self) -> dict[str, Any]:
+        """Sampling knobs shared by every call path. No num_ctx/keep_alive — those are
+        vLLM server-launch flags, not request options."""
+        return {
+            "temperature": runtime_config.get_float("LLM_TEMPERATURE"),
+            "max_tokens": runtime_config.get_int("LLM_MAX_TOKENS"),
+        }
+
+    async def warm(self) -> bool:
+        """vLLM loads weights at startup, so nothing needs pre-loading; a 1-token call just
+        confirms the server answers. Best-effort — must never break startup."""
+        try:
+            resp = await self._client.post(
+                f"{self._base}/chat/completions",
+                json={"model": self.model,
+                      "messages": [{"role": "user", "content": "ok"}],
+                      "max_tokens": 1, "temperature": 0.0, "stream": False},
+            )
+            resp.raise_for_status()
+            log.bind(func="warm").info(f"model reachable: {self.model}")
+            return True
+        except Exception as exc:  # noqa: BLE001 — warm-up must never break startup
+            log.bind(func="warm").warning(f"warm probe failed (non-fatal): {exc}")
+            return False
+
+    async def complete(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        system: str,
+    ) -> LLMResponse:
+        full_messages = [{"role": "system", "content": system}] + messages
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": full_messages,
+            "stream": False,
+            **self._options(),
+        }
+        if tools:
+            payload["tools"] = tools            # already OpenAI format from tool_registry
+            payload["tool_choice"] = "auto"
+
+        start = time.perf_counter()
+        try:
+            resp = await self._client.post(f"{self._base}/chat/completions", json=payload)
+            resp.raise_for_status()
+            data = resp.json()
+        except httpx.HTTPStatusError as exc:
+            M.llm_calls_total.labels(self._plabel, self._model, "error").inc()
+            log.error(
+                f"{self._plabel} {exc.response.status_code} on /chat/completions: "
+                f"{exc.response.text[:800]} | roles={[m.get('role') for m in full_messages[-4:]]}"
+            )
+            raise
+        except Exception:
+            M.llm_calls_total.labels(self._plabel, self._model, "error").inc()
+            raise
+        finally:
+            M.llm_duration.labels(self._plabel, self._model).observe(time.perf_counter() - start)
+
+        M.llm_calls_total.labels(self._plabel, self._model, "success").inc()
+        usage_raw = data.get("usage") or {}
+        if usage_raw.get("prompt_tokens"):
+            M.llm_tokens_total.labels(self._plabel, self._model, "input").inc(usage_raw["prompt_tokens"])
+        if usage_raw.get("completion_tokens"):
+            M.llm_tokens_total.labels(self._plabel, self._model, "output").inc(usage_raw["completion_tokens"])
+
+        choice = (data.get("choices") or [{}])[0]
+        msg = choice.get("message", {}) or {}
+        text = msg.get("content") or ""
+        tool_calls: list[ToolCall] = []
+        for tc in msg.get("tool_calls") or []:
+            fn = tc.get("function", {})
+            raw_args = fn.get("arguments", "{}")
+            try:
+                args = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {})
+            except json.JSONDecodeError:
+                args = {}
+            tool_calls.append(ToolCall(
+                id=tc.get("id") or f"tc_{fn.get('name', 'unknown')}",
+                name=fn.get("name", ""),
+                input=args,
+            ))
+
+        # Same fallback as Ollama: a model/parser combo may emit the call as JSON in the
+        # content instead of a structured tool_calls entry. Recover it, strip from the text.
+        if not tool_calls and text:
+            recovered, text = _extract_text_tool_calls(text)
+            tool_calls.extend(recovered)
+
+        usage: dict[str, int] = {}
+        if "prompt_tokens" in usage_raw:
+            usage["input_tokens"] = usage_raw["prompt_tokens"]
+        if "completion_tokens" in usage_raw:
+            usage["output_tokens"] = usage_raw["completion_tokens"]
+
+        return LLMResponse(
+            text=text,
+            tool_calls=tool_calls,
+            finish_reason=choice.get("finish_reason", "stop"),
+            model=self._model,
+            usage=usage,
+        )
+
+    async def installed_models(self) -> list[str]:
+        """Models the server reports from /v1/models. Best-effort → [] if unreachable."""
+        try:
+            resp = await self._client.get(f"{self._base}/models", timeout=5.0)
+            resp.raise_for_status()
+            return [m.get("id") for m in resp.json().get("data", []) if m.get("id")]
+        except Exception as exc:  # noqa: BLE001
+            log.bind(func="installed_models").warning(f"{self._plabel} /models failed (non-fatal): {exc}")
+            return []
+
+    async def health(self) -> dict[str, Any]:
+        """Probe the server (/v1/models). UP if it responds, DOWN if unreachable."""
+        try:
+            resp = await self._client.get(f"{self._base}/models", timeout=5.0)
+            resp.raise_for_status()
+            models = [m.get("id") for m in resp.json().get("data", []) if m.get("id")]
+            return {"status": "UP", "provider": self._plabel, "model": self._model,
+                    "model_available": self._model in models
+                    or any(str(self._model).split(":")[0] in str(x) for x in models)}
+        except Exception as exc:  # noqa: BLE001
+            return {"status": "DOWN", "provider": self._plabel, "model": self._model, "error": str(exc)}
+
+    async def stream(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        system: str,
+    ) -> AsyncIterator[str]:
+        full_messages = [{"role": "system", "content": system}] + messages
+        payload: dict[str, Any] = {
+            "model": self.model, "messages": full_messages, "stream": True, **self._options(),
+        }
+        async with self._client.stream("POST", f"{self._base}/chat/completions", json=payload) as resp:
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                if not line or not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                choices = chunk.get("choices") or []
+                if choices:
+                    content = choices[0].get("delta", {}).get("content")
+                    if content:
+                        yield content
+
+    async def stream_chat(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        system: str,
+    ) -> AsyncIterator[tuple[str, Any]]:
+        """
+        Streaming chat that also surfaces tool calls, for the agentic loop. Mirrors the
+        Ollama contract: yields ("delta", text) for content, then ("tool_calls", [...]),
+        ("usage", {...}) and ("done", reason). OpenAI streams tool calls as fragments
+        (name on the first delta, arguments in pieces, keyed by index), so they are
+        assembled across the stream and emitted once, after the content.
+        """
+        full_messages = [{"role": "system", "content": system}] + messages
+        payload: dict[str, Any] = {
+            "model": self.model, "messages": full_messages, "stream": True,
+            "stream_options": {"include_usage": True}, **self._options(),
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+
+        frags: dict[int, dict[str, str]] = {}
+        finish = "stop"
+        usage_out: dict[str, Any] | None = None
+        async with self._client.stream("POST", f"{self._base}/chat/completions", json=payload) as resp:
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                if not line or not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                choices = chunk.get("choices") or []
+                if not choices:
+                    # usage-only final chunk (stream_options.include_usage)
+                    u = chunk.get("usage")
+                    if u:
+                        usage_out = {"prompt_tokens": u.get("prompt_tokens", 0),
+                                     "completion_tokens": u.get("completion_tokens", 0),
+                                     "llm_seconds": 0.0}
+                    continue
+                ch = choices[0]
+                delta = ch.get("delta", {}) or {}
+                if delta.get("content"):
+                    yield ("delta", delta["content"])
+                for tc in delta.get("tool_calls") or []:
+                    slot = frags.setdefault(tc.get("index", 0), {"id": "", "name": "", "args": ""})
+                    if tc.get("id"):
+                        slot["id"] = tc["id"]
+                    fn = tc.get("function", {})
+                    if fn.get("name"):
+                        slot["name"] = fn["name"]
+                    if fn.get("arguments"):
+                        slot["args"] += fn["arguments"]
+                if ch.get("finish_reason"):
+                    finish = ch["finish_reason"]
+
+        if frags:
+            calls = []
+            for idx in sorted(frags):
+                slot = frags[idx]
+                try:
+                    args = json.loads(slot["args"]) if slot["args"] else {}
+                except json.JSONDecodeError:
+                    args = {}
+                calls.append({"id": slot["id"] or f"tc_{slot['name']}",
+                              "name": slot["name"], "input": args or {}})
+            yield ("tool_calls", calls)
+        if usage_out:
+            yield ("usage", usage_out)
+        yield ("done", finish)
 
 
-def llm() -> OllamaProvider:
+# ── Singleton / provider factory ──────────────────────────────────────────────
+
+_llm: "OllamaProvider | OpenAIProvider | None" = None
+
+
+def llm() -> "OllamaProvider | OpenAIProvider":
+    """Return the configured LLM provider (one instance per process).
+
+    LLM_PROVIDER selects it: 'ollama' (default — the approved engine) or
+    'openai'/'vllm' (OpenAI-compatible server, the vLLM evaluation path). Both
+    expose the same surface (complete/stream/stream_chat/health/warm/…), so the
+    rest of the agent is provider-agnostic."""
     global _llm
     if _llm is None:
-        _llm = OllamaProvider()
+        provider = (cfg.LLM_PROVIDER or "ollama").strip().lower()
+        if provider in ("openai", "vllm", "openai-compatible"):
+            _llm = OpenAIProvider()
+        else:
+            _llm = OllamaProvider()
     return _llm
