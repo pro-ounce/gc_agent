@@ -79,6 +79,51 @@ def is_mutation(name: str) -> bool:
     return not _is_read_only(name)
 
 
+# ── Execution-authorization gate (deterministic, fail-closed, model-independent) ──────
+# A state-changing call MUST carry its critical TARGET id(s), resolved by execute() above
+# from the user's own data (an exactly-one match) — never empty, ambiguous, or model-
+# invented. authorize_execution() asserts that at the single execution choke point and the
+# call is BLOCKED + audited (tool_call_denied) when it isn't, so a bad call is gated and
+# traced IRRESPECTIVE of the model. This does NOT re-implement RBAC — the MW remains the
+# single authority for "may this user do it"; here we only validate the agent-owned call
+# integrity (correct, resolved intent) the MW structurally cannot see.
+_MUTATION_REQUIRED_IDS: dict[str, tuple[str, ...]] = {
+    "deleteUserApplicationRoleById_delete":  ("userApplicationRoleId",),
+    "deleteUserApplicationById_delete":      ("userApplicationId",),
+    "deleteUserApplicationRolesById_delete": ("userApplicationRoleIds",),
+    "createUserApplicationAndRole_post":     ("userId", "applicationId", "applicationRoleId"),
+    "createUserApplicationRole_post":        ("userId", "applicationId", "applicationRoleId"),
+    "createDataCalls_post":                  ("fundGroupId",),
+}
+
+
+def _is_resolved(v: Any) -> bool:
+    """True when v is a real, non-empty id (or a list with at least one real id)."""
+    if v is None:
+        return False
+    if isinstance(v, (list, tuple, set)):
+        return any(_is_resolved(x) for x in v)
+    return str(v).strip().lower() not in ("", "none", "null", "0")
+
+
+def authorize_execution(tool_name: str, arguments: dict[str, Any]) -> str | None:
+    """Return a denial REASON when a call must be BLOCKED at execution, else None.
+
+    Asserts only agent-owned call-integrity invariants: a state-changing tool must have its
+    declared critical target id(s) resolved to real values. RBAC is NOT checked here (the MW
+    owns it). A non-mutation, or a mutation with no declared critical id, is never blocked."""
+    if not is_mutation(tool_name):
+        return None
+    req = _MUTATION_REQUIRED_IDS.get(tool_name)
+    if not req:
+        return None
+    missing = [k for k in req if not _is_resolved(arguments.get(k))]
+    if missing:
+        return (f"unresolved_target: {tool_name} needs resolved {', '.join(req)} — "
+                f"missing/empty: {', '.join(missing)}")
+    return None
+
+
 def _log_schema_cost(schemas: list[dict[str, Any]], total: int) -> list[dict[str, Any]]:
     """Log what the tool schemas actually cost in prompt tokens, and name the worst
     offender. Prompt-processing dominates latency on CPU (~25 tok/s), and Ollama
@@ -810,6 +855,23 @@ class ToolRegistry:
                     log.bind(func="skill_lookup", tool=tool_name, field=_fld,
                              frm=str(_raw), to=str(_res)).info(f"resolved {_fld} '{_raw}' → {_res}")
                     arguments[_fld] = _res
+        # ── Execution authorization gate: deterministic, fail-closed, model-independent ──
+        # The call has had its target id(s) resolved above; a state change that still lacks a
+        # resolved target (ambiguous / underspecified / hallucinated) is BLOCKED here and
+        # recorded as a tool_call_denied security event — a bad call never executes, whatever
+        # the model proposed. RBAC stays with the MW; this asserts agent-owned call integrity.
+        _deny = authorize_execution(tool_name, arguments)
+        if _deny:
+            M.tool_exec_total.labels(tool_name, "denied").inc()
+            log.bind(func="execute_tool", event="tool_call_denied", tool=tool_name,
+                     reason=_deny, severity="high").warning(
+                f"BLOCKED disallowed tool call {tool_name}: {_deny}")
+            return ToolResult(
+                tool_name=tool_name,
+                success=False,
+                error=f"blocked: {_deny}",
+                duration_ms=0.0,
+            )
         start = _time.perf_counter()
         try:
             raw = await mcp_client.execute_tool(tool_name, arguments, request_headers)
