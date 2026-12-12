@@ -1,6 +1,7 @@
 # GC Agent — Security & Threat Model
 
-> Status: **v0.1 (2026-12-12)** — living document, owned by the GC Agent security line.
+> Status: **v0.2 (2026-12-12)** — living document, owned by the GC Agent security line.
+> v0.2 folds in the review decisions — see **§0 Decisions log**.
 > Grounded in: OWASP Top-10 for LLM Applications (2025), OWASP *Agentic AI — Threats &
 > Mitigations* (v1.1) / *Top-10 for Agentic Applications* (2026), MITRE ATLAS, NIST AI RMF,
 > OWASP *Authorization Patterns* cheat sheet. Citations are inline.
@@ -13,6 +14,23 @@ gap to the enterprise-standard implementation.
 The founding invariant (from the team): **no tool is called or executed in a way it is not allowed
 — irrespective of the model — and an attempt to do so is an error that must be gated, traced,
 audited, and assessed as a threat.** The model is *untrusted input*; enforcement is deterministic.
+
+---
+
+## 0. Decisions log (from review, v0.2)
+
+| # | Decision | Impact |
+|---|---|---|
+| **D1** | **Start STRICT (zero-tolerance deny-by-default), loosen with data.** First collect the real allow-set by running every use case in **shadow mode** (evaluate the policy, log what *would* be denied, enforce nothing); the observed-legitimate set becomes the explicit allow policy; then enforce strict; loosen **only** with evidence. | C3 becomes a lifecycle; adds a shadow/dry-run phase. |
+| **D2** | **Role/privilege-scoped exposure, annotation-driven.** A user **sees and can call only** the tools/skills their role + privileges allow — never the full catalogue. Driven by **tool/skill annotations** (declared required role/priv) matched to the caller's roles/privs, at BOTH offer-time (visibility) and execute-time (authz). | New control **C9**; it also *supplies* C3's allow-set, so C3 isn't a hand-kept table. |
+| **D3** | **Risk may hard-stop *some* actions — data-driven, per-tool rules.** Advisory by default; specific hard-stops are defined per tool via explicit rules, decided **after** the data-collection phase. | C7 gains per-tool hard-stop rules. |
+| **D4** | **Destructive actions stay available, with proper guards** (integrity gate + role/priv authz + confirm + risk) — not off-limits. | Confirms C2+C4+C9+C7 as the guard stack. |
+| **D5** | **A robust identity/scope/role source is a prerequisite** — `X-Selected-App/Role` headers are too flaky to gate on. Establish a trustworthy user-identity + role/priv + app-scope signal **before** C3/C9 enforce on it. | New **Foundations** item (F1); blocks C3/C9 enforcement. |
+| *open* | **Reconcile with the GC360 enterprise security architecture** — map C1–C9 + the threat IDs onto the org's existing controls catalog/taxonomy (pending that catalog). | Alignment task; not yet done. |
+
+**Governing methodology (applies to every enforcement control):** ship **shadow-first** (evaluate +
+log, enforce nothing) to collect data across *all* use cases → flip to **strict enforce** → **loosen
+only with evidence**. Nothing goes straight to enforce in production.
 
 ---
 
@@ -89,16 +107,21 @@ fail-closed policy (C3).
 `permit`; the enforcement point (PEP) must **deny on any policy-evaluation error or timeout** —
 "allowing requests when authorization fails bypasses the control." **Current**: integrity gate is
 fail-closed *for its checks*, but app-scoping (T4) **fails open**, and the gate's allow-list is a
-hardcoded map. **Gap → target design**:
-- Model a **policy decision** for every *mutation* at execute: `permit` only if `(tool ∈ allowed-set
-  for the user's selected app/role) ∧ (target ids resolved) ∧ (confirmed when high-risk)`; **default
-  deny**; **deny on evaluation error**. Reads stay permissive (they're RBAC-bounded downstream and
-  low-blast-radius) to avoid breaking general queries — this is the fail-*closed-for-mutations*
-  scoping, not a wholesale offer-layer flip.
-- Treat the allow-list as **policy-as-code**: declarative, versioned, with a **negative test per
-  permit** ([OPA best practice](https://docs.aws.amazon.com/prescriptive-guidance/latest/saas-multitenant-api-access-authorization/best-practices.html)).
-  Start in-repo (a reviewed Python policy table + tests); OPA/Cedar is the later option if policy
-  volume grows — the PEP (`execute()`) stays the same, only the PDP moves out.
+hardcoded map. **Gap → target design (per D1 + D2, revised in v0.2):**
+- **Scope = ALL tools, start STRICT** (v0.1's "mutations-only, reads permissive" is superseded by
+  D1's zero-tolerance). The policy `permit`s a call only when `(the tool is exposed to this user by
+  role/priv — C9) ∧ (any required target ids resolved — C2) ∧ (confirmed when high-risk — C4)`;
+  **default-deny**; **deny on policy-eval error/timeout** ([OWASP](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Patterns_Cheat_Sheet.html)).
+- **Allow-set comes from C9** (role↔tool-annotation), not a hand-kept table — so the policy stays
+  correct as tools/roles change.
+- **Lifecycle (D1):** ship **shadow-first** — evaluate the policy and log every would-be deny
+  (`decision=would_deny`) while enforcing nothing; exercise *every* use case; the observed-legitimate
+  set becomes the explicit allow policy; then flip to **enforce (strict)**; **loosen only with
+  evidence**. A per-tool / per-env `enforce | shadow` flag controls the flip.
+- **Policy-as-code:** declarative, versioned, **negative test per permit** ([OPA best practice](https://docs.aws.amazon.com/prescriptive-guidance/latest/saas-multitenant-api-access-authorization/best-practices.html)).
+  In-repo policy table first; integrate a central PDP (OPA / Cedar / Verified Permissions) **if the
+  org runs one** (open item). The PEP stays `execute()`; only the PDP would move out.
+- **Enforces on the robust identity/scope source (F1), never the flaky `X-Selected-App/Role` headers.**
 
 ### C4 — Human-in-the-loop for high-risk  ✅ present, ⚠️ harden
 *`confirm_required` in `chat_service`.* Per [LLM06] damage-limitation + OWASP Agentic HITL guidance,
@@ -131,14 +154,32 @@ token, rate-limit). **Current**: additive score over off-hours/velocity/priv-sel
   *max-of-triggers* so one critical signal (e.g. a denied delete) alone reaches the top tier.
 - **Tiers → responses** (admin-tunable thresholds, per RBA): `low → proceed`; `med → require explicit
   confirmation` (step-up analogue for an agent); `high → block + alert the security feed`.
-- Keep it **advisory over the deterministic gates**, never a replacement: C2/C3 still hard-stop
-  regardless of score.
+- **Advisory by default, with data-driven per-tool hard-stops (D3):** risk informs confirm/alert, and
+  **may hard-deny for *specific* tools** via explicit per-tool rules — but *which* tools earn a risk
+  hard-stop is decided **after** the data-collection phase (D1), not guessed now. C2/C3/C9 remain the
+  unconditional hard stops regardless of score; risk only *adds* stops, never weakens them.
 
 ### C8 — Model governance  ✅ present
 Approved-model allow-list (Western-provenance, licence, tool-calling quality) + the tool-calling eval
 gate (`eval/tool_calling_models.py`, **0 wrong-mutation**). The *execution* gate (C2) means a weaker
 approved model can't cause a bad action. **Gap**: make "approved set" explicit config + a CI check
 that the live `LLM_MODEL` is in it.
+
+### C9 — Role/privilege-scoped tool & skill exposure (annotation-driven)  ⏳ next (per D2)
+*Offer-layer **and** execute-layer.* The founding access rule: **a user sees and can call only what
+their role + privileges allow** — never the full 1295-tool / full-skill catalogue. Enforced by
+matching **tool/skill annotations** (each declares the role(s)/privilege(s) it requires) against the
+caller's roles/privs (from the robust identity source — F1):
+- **Offer-time (visibility):** `select_tools` / skill-match filter to the user-permitted set *before*
+  the model sees them — least-agency + least-information ([LLM06](https://genai.owasp.org/llmrisk/llm062025)).
+  The model cannot call what it was never shown.
+- **Execute-time (authz):** the same role↔annotation check **is C3's allow-set** — a tool reaching
+  `execute()` outside the user's grant is blocked + audited. This closes the "both *calling* and
+  *executing*" rule end-to-end, independent of the model.
+- **Complementary to MW RBAC, not a duplicate:** annotations encode the *coarse* "may this role
+  see/attempt this capability"; the MW still makes the *fine* per-record permission decision. The
+  annotation layer must track MW privileges (a drift test, like the skill↔tool-name drift guard).
+- **Prereq:** the annotation layer (tool → required role/priv) + F1.
 
 ---
 
@@ -164,15 +205,24 @@ Per NIST AI RMF (measure/manage) and OWASP's red-team guidance, security is a ca
 | C5 Audit | ✅ partial — normalize schema |
 | C6 PII redaction | ✅ present — widen coverage |
 | C8 Model governance | ✅ present — make approved-set explicit |
-| **C3 Fail-closed authz** | ⏳ **next** — deny-by-default mutation policy + fail-closed scope + policy-as-code + deny-on-error |
-| **C7 Risk scoring** | ⏳ **next** — signals (+denied/confirm-rate/embed-health), weighted-sum+cap, tiers→responses, advisory |
-| C1 Least-agency | ✅ present — bound the RAG/scope fail-open |
+| **F1 Robust identity/role/scope source** | ⬜ **prereq (D5)** — replace flaky `X-Selected-App/Role`; C3/C9 enforce on this |
+| **F2 Tool/skill annotation layer** | ⬜ **prereq (D2)** — tool → required role/priv + drift test vs MW privileges |
+| **C9 Role/priv-scoped exposure** | ⏳ **next** — offer-time visibility + the allow-set for C3 (annotation-driven) |
+| **C3 Fail-closed authz** | ⏳ **next** — default-deny on ALL tools, shadow→strict→loosen, policy-as-code, deny-on-error |
+| **C7 Risk scoring** | ⏳ **next** — signals (+denied/confirm-rate/embed-health), weighted-sum+cap, tiers→responses, per-tool data-driven hard-stops |
+| C1 Least-agency | ✅ present — bound RAG/scope fail-open (subsumed by C9 once shipped) |
 | §4 Red-team suite | ⬜ to build |
 
-**Immediate implementation order** (each eval-gated, each a separate reviewed change):
-1. **C3** — the fail-closed mutation-authorization policy at `execute()` (default-deny, resolved-target
-   ∧ in-scope, deny-on-error) + policy table + negative tests.
-2. **C7** — evolve `risk.py` into the signal/score/tier engine; wire `tool_call_denied` + confirm-rate.
-3. **§4** — the red-team eval suite (prompt-injection-to-action, excessive-agency, scope-escape).
+**Implementation order** (each **shadow-first** per D1 → strict → loosen; each eval-gated; each a
+separate reviewed change):
+0. **Foundations:** **F1** robust identity/role/priv + app-scope source, then **F2** the tool/skill
+   annotation layer (+ drift test). C3 and C9 *enforce on these*, so they come first.
+1. **C9** — role/priv-scoped exposure: offer-time visibility + emit the per-user allow-set for C3.
+2. **C3** — default-deny authorization at `execute()` using C9's allow-set; ship **shadow** → collect
+   data on every use case → **strict** → loosen with evidence.
+3. **C7** — risk engine: signals incl. `tool_call_denied`/confirm-rate; per-tool data-driven hard-stops.
+4. **§4** — red-team eval suite (prompt-injection-to-action, excessive-agency, scope-escape).
 
-— end v0.1 —
+Open: reconcile with the **GC360 enterprise security architecture** (§0) — map C1–C9 + threat IDs to it.
+
+— end v0.2 —
