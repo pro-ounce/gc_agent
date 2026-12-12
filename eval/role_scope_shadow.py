@@ -26,9 +26,11 @@ CASES = [
     ("HIGH", False, "REPORTING", "DATA_ANALYST", True, "analyst(editor) clears high read"),
     ("HIGH", True, "ADMINISTRATION", "BUDGET_EDITOR", False, "editor blocked from high admin mutation (needs admin)"),
     ("MEDIUM", True, "AUTHENTICATION", "APPROVER", False, "editor blocked from auth-module mutation (sensitive→admin)"),
-    # low-risk reads open to everyone
+    # reads are broadly open — only critical / sensitive-module reads elevate
     ("LOW", False, "SMARTHUB", "SMART_HUB_VIEWER", True, "viewer clears low read"),
     ("MEDIUM", False, "REPORTING", "SMART_HUB_VIEWER", True, "viewer clears medium read"),
+    ("HIGH", False, "REPORTING", "APP_VIEWER", True, "viewer clears HIGH read (reads open; MW scopes rows)"),
+    ("MEDIUM", False, "ADMINISTRATION", "APP_VIEWER", False, "viewer blocked from sensitive-module read (admin)"),
     # unknown / empty role fails OPEN (flagged), never blocks
     ("CRITICAL", True, "ADMINISTRATION", "", True, "empty role fails open"),
     ("HIGH", True, "ADMINISTRATION", None, True, "missing role fails open"),

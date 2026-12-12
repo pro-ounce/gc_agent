@@ -45,16 +45,19 @@ def role_tier(role: str | None) -> str:
 
 
 def required_tier(risk: str | None, is_mutation: bool, source_module: str | None) -> str:
-    """The minimum caller tier this tool should require, from risk + mutation + owning module."""
+    """The minimum caller tier this tool should require.
+
+    C9 gates the capability to ACT (write), not to read: a read's data sensitivity is enforced by the
+    MW at the record level (it scopes rows to the caller), so reads are broadly open and only the most
+    sensitive ones elevate. Mutations carry the role gate — admin for HIGH/CRITICAL or sensitive-module
+    writes, editor otherwise."""
     rk = (risk or "MEDIUM").strip().upper()
     mod = (source_module or "").strip().upper()
-    if is_mutation and mod in _SENSITIVE_MODULES:
+    if not is_mutation:
+        return "editor" if (rk == "CRITICAL" or mod in _SENSITIVE_MODULES) else "viewer"
+    if mod in _SENSITIVE_MODULES or rk in ("HIGH", "CRITICAL"):
         return "admin"
-    if rk == "CRITICAL" or (rk == "HIGH" and is_mutation):
-        return "admin"
-    if is_mutation or rk == "HIGH":
-        return "editor"
-    return "viewer"
+    return "editor"
 
 
 def max_tier(roles) -> str:
