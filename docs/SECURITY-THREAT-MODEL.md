@@ -47,8 +47,14 @@ authenticated user calls) does **not** authorize the agent path at the capabilit
 | **Record** — may they touch *this specific* row/user/app? | data-scoped checks | MW / data layer |
 
 Consequences folded into the model:
-- **C9 is required, and F2 is largely already present** — the MCP/Swagger layer already carries
-  per-tool **risk/role metadata**, today *advisory only*. C9 = **consume + enforce** it, not invent it.
+- **C9 is required; F2 is only *half* present (verified against the live MCP payload, 1295 tools).**
+  Each tool carries `risk`, `requiresConfirmation`, `sourceModule` (owning MW module) and
+  `dependentModules` — **`risk` is already consumed** by the agent. But there is **no role/privilege
+  field**: the per-endpoint required privilege lives MW-side only (the endpoint↔privilege registry)
+  and is **not emitted** into the tool payload. So F2 = **(a)** shadow a *coarse* capability policy now
+  from `sourceModule` + `risk` + caller role/app (no MW change), and **(b)** add the precise per-tool
+  required privilege — preferably emitted by the MCP tool source (single source of truth), else an
+  agent-side tool→privilege map for the high-risk subset (with the §F2 drift test).
 - **F1's authoritative role/priv source** is the MW privilege model (endpoint↔privilege registry +
   `USER_APPLICATION_ROLES`), **not** the `X-Selected-App/Role` headers.
 - **New control C10 — lock down the agent control plane:** `/admin` + `/actuator` skip RBAC when the
@@ -233,12 +239,12 @@ Per NIST AI RMF (measure/manage) and OWASP's red-team guidance, security is a ca
 | C6 PII redaction | ✅ present — widen coverage |
 | C8 Model governance | ✅ present — make approved-set explicit |
 | **F1 Robust identity/role/scope source** | ⬜ **prereq (D5)** — replace flaky `X-Selected-App/Role`; C3/C9 enforce on this |
-| **F2 Tool/skill annotation layer** | ⬜ **prereq (D2)** — tool → required role/priv + drift test vs MW privileges |
-| **C9 Role/priv-scoped exposure** | ⏳ **next** — offer-time visibility + the allow-set for C3 (annotation-driven) |
+| **F2 Tool/skill annotation layer** | 🟡 **half-present** — `risk`/`sourceModule`/mutation consumed; per-tool required privilege NOT emitted (F2b: emit from tool source, or agent-side map for high-risk subset) + drift test vs MW privileges |
+| **C9 Role/priv-scoped exposure** | 🟡 **shadow shipped + verified** (`67db7ad`) — offer-time coarse role-tier policy (`role_policy.py`), MODE=shadow logs would-withhold (live: viewer 645/1295, admin 0), gated by `eval/role_scope_shadow.py` (14/14). Next: collect data → F2b precise privilege → strict. Refine: `getX_put` read-ish tools mis-flagged as mutations |
 | **C3 Fail-closed authz** | ⏳ **next** — default-deny on ALL tools, shadow→strict→loosen, policy-as-code, deny-on-error |
 | **C7 Risk scoring** | ⏳ **next** — signals (+denied/confirm-rate/embed-health), weighted-sum+cap, tiers→responses, per-tool data-driven hard-stops |
 | C1 Least-agency | ✅ present — bound RAG/scope fail-open (subsumed by C9 once shipped) |
-| **C10 Control-plane lockdown** | ⬜ **quick win** — fail-close `/admin` + `/actuator` (deny when IP allow-list empty) |
+| **C10 Control-plane lockdown** | ✅ **shipped + verified live** (`aa662dc`) — `/admin` + `/actuator` fail-closed to loopback when IP allow-list empty; off-box → 403. Follow-up: apache/role gate for apache-fronted admin (all proxied clients appear as loopback) |
 | §4 Red-team suite | ⬜ to build |
 
 **Implementation order** (each **shadow-first** per D1 → strict → loosen; each eval-gated; each a
