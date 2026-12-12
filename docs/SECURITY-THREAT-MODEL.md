@@ -32,6 +32,33 @@ audited, and assessed as a threat.** The model is *untrusted input*; enforcement
 log, enforce nothing) to collect data across *all* use cases → flip to **strict enforce** → **loosen
 only with evidence**. Nothing goes straight to enforce in production.
 
+### 0.1 Reconciliation with the GC360 enterprise security architecture (v0.3)
+
+Reviewed against the GC360 enterprise security architecture (maintained separately; confidential —
+not reproduced here). **Key correction to v0.2:** the agent's MCP tool calls run as an **internal
+service identity**, so the MW's per-endpoint privilege enforcement (which targets externally-
+authenticated user calls) does **not** authorize the agent path at the capability level. Therefore
+**the agent is the authorization enforcement point (PEP) for its own tool path** — C2/C3/C9 are
+**primary enforcement, not defense-in-depth**. Division of authority:
+
+| Level | Question | Owner |
+|---|---|---|
+| **Capability** — may this user *see/attempt* this tool at all? | annotation ↔ role/priv | **Agent (C9/C3)** |
+| **Record** — may they touch *this specific* row/user/app? | data-scoped checks | MW / data layer |
+
+Consequences folded into the model:
+- **C9 is required, and F2 is largely already present** — the MCP/Swagger layer already carries
+  per-tool **risk/role metadata**, today *advisory only*. C9 = **consume + enforce** it, not invent it.
+- **F1's authoritative role/priv source** is the MW privilege model (endpoint↔privilege registry +
+  `USER_APPLICATION_ROLES`), **not** the `X-Selected-App/Role` headers.
+- **New control C10 — lock down the agent control plane:** `/admin` + `/actuator` skip RBAC when the
+  IP allow-list is empty (open-by-default). Fail-closed: deny when unconfigured; require an explicit
+  allow-list / admin privilege. Immediate, independent fix.
+- **Improve the arch, not just map to it (per the review):** the agent-side controls (execution gate,
+  annotation-enforced exposure, control-plane lockdown) are the *agent-layer answer* to the arch's
+  agent-path findings and should be added to its recommendations. **Open:** how to update the arch
+  source — it's a separate, confidential, non-git artifact (coordination item, §5).
+
 ---
 
 ## 1. System & trust boundaries
@@ -211,6 +238,7 @@ Per NIST AI RMF (measure/manage) and OWASP's red-team guidance, security is a ca
 | **C3 Fail-closed authz** | ⏳ **next** — default-deny on ALL tools, shadow→strict→loosen, policy-as-code, deny-on-error |
 | **C7 Risk scoring** | ⏳ **next** — signals (+denied/confirm-rate/embed-health), weighted-sum+cap, tiers→responses, per-tool data-driven hard-stops |
 | C1 Least-agency | ✅ present — bound RAG/scope fail-open (subsumed by C9 once shipped) |
+| **C10 Control-plane lockdown** | ⬜ **quick win** — fail-close `/admin` + `/actuator` (deny when IP allow-list empty) |
 | §4 Red-team suite | ⬜ to build |
 
 **Implementation order** (each **shadow-first** per D1 → strict → loosen; each eval-gated; each a
