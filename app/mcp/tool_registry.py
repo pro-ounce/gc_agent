@@ -70,12 +70,19 @@ _READ_VERBS = (
 
 def _is_read_only(name: str) -> bool:
     n = name.lower()
-    if n.endswith(("_put", "_delete", "_patch")):
+    # Deletes are destructive → always a mutation, even if oddly named.
+    if n.endswith("_delete"):
         return False
+    # A read-verb prefix means the operation READS whatever HTTP method it uses — ~250 getX/listX
+    # endpoints are POST/PUT because they carry a complex filter body (e.g. getAllUserDetails_put,
+    # getUserAppRoleById_post). Classifying these as mutations wrongly withheld reads from everyone
+    # under C9 strict. (The MW registry's per-endpoint operationType is the authoritative upgrade.)
+    if any(n.startswith(v) for v in _READ_VERBS):
+        return True
     if n.endswith("_get"):
         return True
-    # _post (or anything else): allow only when the verb prefix reads (search-style POST).
-    return any(n.startswith(v) for v in _READ_VERBS)
+    # _put / _post / _patch with no read verb (create/update/save/add/remove/…) → mutation.
+    return False
 
 
 def is_mutation(name: str) -> bool:
