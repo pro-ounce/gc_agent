@@ -77,6 +77,7 @@
       + tabBtn("Metrics","__metrics__",false)
       + tabBtn("Activity","__activity__",false)
       + tabBtn("History","__history__",false)
+      + tabBtn("Role scope","__secscope__",false)
       + SH("Build")
       + tabBtn("Skills","__workflows__",false)
       + tabBtn("Calendar","__seasons__",false)
@@ -92,7 +93,7 @@
       var cards = params.filter(function(p){return p.group===g;}).map(cardFor).join("");
       return '<section class="admin-section'+(i===0?" active":"")+'" data-tab="'+esc(g)+'" role="tabpanel"'
         +' id="panel-'+sid(g)+'" aria-labelledby="tab-'+sid(g)+'" tabindex="0"><div class="cards">'+cards+'</div></section>';
-    }).join("") + healthSectionHTML() + metricsSectionHTML() + activitySectionHTML() + historySectionHTML() + workflowsSectionHTML() + seasonsSectionHTML() + guideSectionHTML() + apiSectionHTML() + docsSectionHTML() + auditSectionHTML() + storageSectionHTML() + backupsSectionHTML() + logsSectionHTML();
+    }).join("") + healthSectionHTML() + metricsSectionHTML() + activitySectionHTML() + historySectionHTML() + workflowsSectionHTML() + seasonsSectionHTML() + guideSectionHTML() + apiSectionHTML() + docsSectionHTML() + auditSectionHTML() + storageSectionHTML() + backupsSectionHTML() + logsSectionHTML() + roleScopeSectionHTML();
     // tab switching — WAI-ARIA tabs: roving tabindex, arrow/Home/End keys, aria-selected.
     // (only the .admin-tab buttons are tabs; the .side-group dividers are skipped)
     var tabEls = Array.prototype.slice.call(elTabs.querySelectorAll(".admin-tab"));
@@ -153,6 +154,7 @@
     initStorage();
     initHistory();
     initLogs();
+    initRoleScope();
   }
 
   // ── Backups tab (full console: repo · stats · schedule · manual · snapshots) ──
@@ -1231,6 +1233,78 @@
   // ── Docs tab (live capability + architecture reference) ──
   // ── API tab (live, Swagger-like reference of the agent's tool surface, grouped by module) ──
   var _apiData=null, _apiQuery="", _apiRW="all", _apiInit=false;
+  // ── Role scope tab (C9 capability-scoping shadow stats) ──────────────────────────
+  var _rsData=null, _rsInit=false, _rsTimer=null;
+  function roleScopeSectionHTML(){
+    return '<section class="admin-section" data-tab="__secscope__" role="tabpanel" id="panel-__secscope__" aria-labelledby="tab-__secscope__" tabindex="0">'
+      +'<div class="card" style="margin-bottom:14px"><div class="top">'
+      +'<span class="lbl">Capability scoping <span id="rs-mode" class="key"></span></span>'
+      +'<span class="btns"><button id="rs-reset" class="btn" style="padding:5px 11px">Reset counters</button>'
+      +'<button id="rs-refresh" class="btn" style="padding:5px 11px">Refresh</button></span></div>'
+      +'<div class="def" style="margin-top:4px">C9 — the agent is the capability-level authorization point for its own tool path. '
+      +'In <span class="mono">shadow</span> it <b>logs</b> which offered tools a caller’s role would be denied but offers everything (no enforcement); '
+      +'<span class="mono">strict</span> enforces; <span class="mono">off</span> disables. Live counters since last restart — the durable record is the '
+      +'<span class="mono">role_scope</span> log stream. Set <span class="mono">AGENT_ROLE_SCOPE_MODE</span> in Settings to change mode.</div>'
+      +'<div id="rs-status" role="status" aria-live="polite" class="def" style="min-height:14px"></div></div>'
+      +'<div id="rs-body">loading…</div></section>';
+  }
+  function rsBar(n,max){ var pct=max>0?Math.round(100*n/max):0; return '<div style="height:6px;background:var(--line);border-radius:4px;overflow:hidden"><div style="height:100%;width:'+pct+'%;background:var(--amber)"></div></div>'; }
+  function renderRoleScope(){
+    var d=_rsData, body=document.getElementById("rs-body"); if(!d||!body) return;
+    var mode=document.getElementById("rs-mode");
+    if(mode){ var m=d.mode||"shadow", col=m==="strict"?"var(--amber)":(m==="off"?"var(--ink-2)":"var(--good)"); mode.innerHTML='<span style="color:'+col+';font-weight:600">['+esc(m)+']</span>'; }
+    var tiers=d.by_tier||{};
+    var tierRows=Object.keys(tiers).map(function(k){ var t=tiers[k];
+      var avg=t.evals?Math.round(t.would_deny/t.evals):0, off=t.evals?Math.round(t.offered/t.evals):0;
+      return '<div class="hz-row"><div class="hz-main"><span class="hz-name" style="text-transform:capitalize">'+esc(k)+'</span></div>'
+        +'<div class="hz-meta"><span class="mono">'+t.evals+' evals</span><span class="hz-sep">·</span><span class="mono">~'+avg+' withheld / '+off+' offered</span></div>'
+        +'<div class="hz-end"><span class="mono" style="color:var(--amber);font-weight:600">'+t.would_deny+'</span></div></div>';
+    }).join("") || '<div class="def">No evaluations yet.</div>';
+    var maxTool=(d.top_tools&&d.top_tools[0])?d.top_tools[0][1]:0;
+    var toolRows=(d.top_tools||[]).map(function(p){
+      return '<div style="display:flex;align-items:center;gap:10px;padding:3px 0">'
+        +'<span class="mono" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(p[0])+'</span>'
+        +'<span style="width:120px">'+rsBar(p[1],maxTool)+'</span>'
+        +'<span class="mono" style="width:40px;text-align:right">'+p[1]+'</span></div>';
+    }).join("") || '<div class="def">—</div>';
+    var modRows=(d.top_modules||[]).map(function(p){ return '<span class="mono" style="display:inline-block;background:var(--amber-wash);border-radius:999px;padding:2px 10px;margin:2px">'+esc(p[0]||"?")+' '+p[1]+'</span>'; }).join("") || '<span class="def">—</span>';
+    var recent=(d.recent||[]).map(function(r){
+      return '<div class="hz-row"><div class="hz-main"><span class="hz-name" style="text-transform:capitalize">'+esc(r.role_tier)+'</span>'
+        +'<span class="mono def" style="font-size:11px;opacity:.6">'+esc((r.sample||[]).slice(0,6).join(", "))+(r.would_deny>6?" …":"")+'</span></div>'
+        +'<div class="hz-end"><span class="mono" style="color:var(--amber);font-weight:600">'+r.would_deny+'</span><span class="mono def" style="font-size:11px">/'+r.offered+'</span></div></div>';
+    }).join("") || '<div class="def">No denials recorded yet.</div>';
+    body.innerHTML =
+      '<div class="cards" style="margin-bottom:14px">'
+      +'<div class="card"><div class="lbl">Evaluations</div><div style="font-size:26px;font-weight:700;margin-top:4px">'+d.evals+'</div><div class="def">'+d.evals_with_denies+' had ≥1 would-withhold · uptime '+Math.round((d.uptime_s||0)/60)+'m</div></div>'
+      +'<div class="card"><div class="lbl">By role tier</div><div style="margin-top:6px">'+tierRows+'</div></div>'
+      +'<div class="card"><div class="lbl">Modules withheld</div><div style="margin-top:6px">'+modRows+'</div></div>'
+      +'</div>'
+      +'<div class="card" style="margin-bottom:14px"><div class="lbl">Most-withheld tools</div><div style="margin-top:8px">'+toolRows+'</div></div>'
+      +'<div class="card"><div class="lbl">Recent would-withhold events</div><div style="margin-top:6px">'+recent+'</div></div>';
+  }
+  function loadRoleScope(){
+    var body=document.getElementById("rs-body");
+    return fetch(API+"/role-scope",{cache:"no-store"}).then(function(r){return r.json();})
+      .then(function(d){ _rsData=d; renderRoleScope(); })
+      .catch(function(e){ if(body) body.innerHTML='<div class="card"><span style="color:#ef4444">Failed: '+esc(e.message)+'</span></div>'; });
+  }
+  function rsSetStatus(m,c){ var el=document.getElementById("rs-status"); if(el){ el.textContent=m||""; el.style.color=c||"var(--ink-2)"; } }
+  function roleScopeActive(){ var s=document.getElementById("panel-__secscope__"); return s&&s.classList.contains("active"); }
+  function initRoleScope(){
+    if(!_rsInit){
+      document.addEventListener("click",function(e){
+        if(e.target&&e.target.id==="rs-refresh"){ rsSetStatus(""); loadRoleScope(); }
+        if(e.target&&e.target.id==="rs-reset"&&window.confirm("Clear the live capability-scoping counters?")){
+          fetch(API+"/role-scope/reset",{method:"POST"}).then(function(r){return r.json();})
+            .then(function(d){ _rsData=d; renderRoleScope(); rsSetStatus("counters cleared","var(--good)"); });
+        }
+      });
+      _rsTimer=setInterval(function(){ if(roleScopeActive()) loadRoleScope(); }, 15000);
+      _rsInit=true;
+    }
+    loadRoleScope();
+  }
+
   // ── Health tab (platform liveliness + tiers, with allow-listed restart) ──────────
   var _healthData=null, _healthInit=false, _healthTimer=null, _healthBusy="";
   function healthSectionHTML(){

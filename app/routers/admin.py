@@ -118,6 +118,23 @@ async def admin_reset_config(request: Request):
     return {"params": runtime_config.get_all()}
 
 
+@router.get("/admin/role-scope", summary="C9 capability (role/privilege) scoping — live shadow stats")
+async def admin_role_scope(request: Request):
+    _guard(request)
+    from ..mcp.role_scope_stats import stats
+    snap = stats.snapshot()
+    snap["mode_config"] = runtime_config.get_str("AGENT_ROLE_SCOPE_MODE")  # raw override (may be unset)
+    return snap
+
+
+@router.post("/admin/role-scope/reset", summary="Clear the live C9 shadow-stats counters")
+async def admin_role_scope_reset(request: Request):
+    _guard(request)
+    from ..mcp.role_scope_stats import stats
+    stats.reset()
+    return stats.snapshot()
+
+
 # ── per-application balloon overrides (admin-editable widget suggestions) ────────
 @router.get("/admin/balloons", summary="Applications + their pinned balloon overrides")
 async def admin_get_balloons(request: Request):

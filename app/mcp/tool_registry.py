@@ -352,25 +352,31 @@ class ToolRegistry:
         try:
             from ..services import ecosystem as eco
             from . import role_policy as rp
+            from . import role_scope_stats as rss
             role = eco.selected_role(request_headers) or ""
+            tier = rp.role_tier(role)
             meta = {t.name: t for t in self._cache}
             would_deny: list[str] = []
+            deny_modules: list[str] = []
             for s in schemas:
                 name = (s.get("function", {}) or {}).get("name", "")
                 t = meta.get(name)
                 if not t:
                     continue  # unknown tool meta → keep (fail-open)
+                mod = (t.raw or {}).get("sourceModule")
                 allow, _reason = rp.capability_decision(
-                    t.risk_level, is_mutation(name), (t.raw or {}).get("sourceModule"), role)
+                    t.risk_level, is_mutation(name), mod, role)
                 if not allow:
                     would_deny.append(name)
+                    deny_modules.append((mod or "").upper())
+            rss.stats.record(mode, tier, len(schemas), would_deny, deny_modules)
             if would_deny:
                 M.tool_role_scope.labels(mode).inc(len(would_deny))
-                log.bind(func="role_scope", mode=mode, role_tier=rp.role_tier(role),
+                log.bind(func="role_scope", mode=mode, role_tier=tier,
                          would_deny=len(would_deny), offered=len(schemas),
                          sample=would_deny[:12]).info(
                     f"role-scope[{mode}]: {len(would_deny)}/{len(schemas)} offered tools fail the "
-                    f"capability policy for role-tier '{rp.role_tier(role)}'")
+                    f"capability policy for role-tier '{tier}'")
             if mode == "strict" and would_deny:
                 deny = set(would_deny)
                 kept = [s for s in schemas
