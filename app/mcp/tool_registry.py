@@ -194,6 +194,7 @@ class ToolRegistry:
         skill is active: hiding the read tools stops a weaker model from looking data up
         and then declining the action — the id lookups it needs still run server-side)."""
         tools = await self.get_tools(request_headers=request_headers)
+        await self._assertion_shadow(request_headers)   # F1: log self-asserted vs real app/role
         total_all = len(tools)
         if only:
             keep = set(only)
@@ -334,6 +335,33 @@ class ToolRegistry:
             if "administration" in s or "reporting" in s or s.startswith("admin"):
                 allowed.add(sc)
         return allowed
+
+    async def _assertion_shadow(self, request_headers: dict[str, str] | None) -> None:
+        """F1 shadow: compare the widget's self-asserted selected app/role against the caller's
+        REAL access from the MW (getActiveUserAppRolesByUserId), and LOG mismatches — the data that
+        justifies making role/app authoritative (C9 strict / C3 enforce on the real roles, not the
+        header). Pure observation; never raises; cached per caller so it is ~one MW call / 60s."""
+        if (runtime_config.get_str("AGENT_IDENTITY_SHADOW") or "shadow").strip().lower() == "off":
+            return
+        try:
+            from ..services import identity as idn
+            acc = await idn.caller_access(request_headers)
+            if not acc.resolved:
+                return  # MW lookup failed → nothing verified (fail-open)
+            chk = idn.check_assertions(request_headers, acc)
+            if not chk.mismatch:
+                return
+            kind = "app" if (chk.app_asserted and not chk.app_ok) else "role"
+            M.identity_assertion_mismatch.labels(kind).inc()
+            log.bind(func="identity_shadow", kind=kind,
+                     app_asserted=chk.app_asserted, app_ok=chk.app_ok,
+                     role_asserted=chk.role_asserted, role_ok=chk.role_ok,
+                     effective_roles=list(chk.effective_roles)[:8],
+                     caller_apps=len(acc.apps()), severity="medium").info(
+                f"identity-shadow: self-asserted {kind} not in caller's real access "
+                f"(app={chk.app_asserted!r} ok={chk.app_ok}; role={chk.role_asserted!r} ok={chk.role_ok})")
+        except Exception as exc:  # noqa: BLE001 — identity shadow must never break chat
+            log.bind(func="identity_shadow").warning(f"identity shadow failed (open): {exc}")
 
     def _role_scope_shadow(
         self, schemas: list[dict[str, Any]], request_headers: dict[str, str] | None
