@@ -30,7 +30,8 @@ CASES = [
     ("LOW", False, "SMARTHUB", "SMART_HUB_VIEWER", True, "viewer clears low read"),
     ("MEDIUM", False, "REPORTING", "SMART_HUB_VIEWER", True, "viewer clears medium read"),
     ("HIGH", False, "REPORTING", "APP_VIEWER", True, "viewer clears HIGH read (reads open; MW scopes rows)"),
-    ("MEDIUM", False, "ADMINISTRATION", "APP_VIEWER", False, "viewer blocked from sensitive-module read (admin)"),
+    ("MEDIUM", False, "ADMINISTRATION", "APP_VIEWER", True, "viewer clears a normal read even in admin module"),
+    ("CRITICAL", False, "SMARTHUB", "APP_VIEWER", False, "viewer blocked from CRITICAL-risk read (key/secret)"),
     # unknown / empty role fails OPEN (flagged), never blocks
     ("CRITICAL", True, "ADMINISTRATION", "", True, "empty role fails open"),
     ("HIGH", True, "ADMINISTRATION", None, True, "missing role fails open"),

@@ -54,7 +54,10 @@ def required_tier(risk: str | None, is_mutation: bool, source_module: str | None
     rk = (risk or "MEDIUM").strip().upper()
     mod = (source_module or "").strip().upper()
     if not is_mutation:
-        return "editor" if (rk == "CRITICAL" or mod in _SENSITIVE_MODULES) else "viewer"
+        # Reads open to any role in the app (the MW scopes rows). Module sensitivity is a WRITE
+        # concern, not a read one — gating reads by module wrongly blocks normal viewer reads like
+        # getUsers_get in ADMINISTRATION. Only a CRITICAL-risk read (e.g. key/secret reads) elevates.
+        return "editor" if rk == "CRITICAL" else "viewer"
     if mod in _SENSITIVE_MODULES or rk in ("HIGH", "CRITICAL"):
         return "admin"
     return "editor"
