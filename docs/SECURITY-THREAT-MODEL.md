@@ -238,7 +238,7 @@ Per NIST AI RMF (measure/manage) and OWASP's red-team guidance, security is a ca
 | C5 Audit | ✅ partial — normalize schema |
 | C6 PII redaction | ✅ present — widen coverage |
 | C8 Model governance | ✅ present — make approved-set explicit |
-| **F1 Robust identity/role/scope source** | ⬜ **prereq (D5)** — replace flaky `X-Selected-App/Role`; C3/C9 enforce on this |
+| **F1 Robust identity/role/scope source** | 🟡 **resolver + shadow shipped** (`4febdfd`) — `identity.caller_access()` resolves real apps+roles from MW (`getActiveUserAppRolesByUserId`, cached, fail-open); `_assertion_shadow` logs when the self-asserted `X-Selected-App/Role` ≠ caller's real access (`agent_identity_assertion_mismatch_total`), gated `AGENT_IDENTITY_SHADOW`; eval 10/10. Next: feed the authoritative role into C9's policy (replace the asserted header), then C9 strict |
 | **F2 Tool/skill annotation layer** | 🟡 **half-present** — `risk`/`sourceModule`/mutation consumed; per-tool required privilege NOT emitted (F2b: emit from tool source, or agent-side map for high-risk subset) + drift test vs MW privileges |
 | **C9 Role/priv-scoped exposure** | 🟡 **shadow shipped + verified** (`67db7ad`) — offer-time coarse role-tier policy (`role_policy.py`), MODE=shadow logs would-withhold (live: viewer 645/1295, admin 0), gated by `eval/role_scope_shadow.py` (14/14). Next: collect data → F2b precise privilege → strict. Refine: `getX_put` read-ish tools mis-flagged as mutations |
 | **C3 Fail-closed authz** | ⏳ **next** — default-deny on ALL tools, shadow→strict→loosen, policy-as-code, deny-on-error |
