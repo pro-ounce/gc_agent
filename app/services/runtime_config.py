@@ -109,6 +109,15 @@ def _param_specs() -> list[dict]:
               "Offer the model only the current app's module tools + administration/reporting. Fail-open; off = all tools."),
         _spec("LOG_USER_PROMPTS", "Log user prompts", "Feature flags", "bool", flags.log_user_prompts,
               "Log each question + the tools RAG retrieved (chat_prompt line)."),
+        # ── Security (C9 capability scoping + F1 identity) ──
+        _spec("AGENT_ROLE_SCOPE_MODE", "Capability scoping (C9)", "Security", "select", "shadow",
+              "How C9 scopes offered tools to the caller's role. shadow = log what it WOULD withhold "
+              "(no enforcement); strict = actually withhold (writes gated by role; never empties the "
+              "set); off = disabled. Decides on the caller's real MW roles (F1), not the widget claim.",
+              options=["shadow", "strict", "off"]),
+        _spec("AGENT_IDENTITY_SHADOW", "Identity mismatch log (F1)", "Security", "select", "shadow",
+              "Log when the widget's self-asserted app/role is NOT in the caller's real MW access. "
+              "shadow = log + count; off = disabled.", options=["shadow", "off"]),
     ]
     # Seasonal-hints tunables (defined in services/seasonal.py so each season owns its own config).
     try:
