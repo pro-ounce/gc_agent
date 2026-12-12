@@ -1,0 +1,71 @@
+"""C9 capability policy — role/privilege-scoped tool exposure.
+
+Decides whether a caller's ROLE warrants being OFFERED (and later, in strict mode, allowed to
+call) a tool. The GC360 security architecture establishes that the agent's MCP tool calls run as
+an internal service identity, so the MW per-endpoint privilege switch does NOT authorize the
+agent path at the capability level — the agent is the capability-level PEP for its own tools.
+This module is that policy point.
+
+INTERIM (increment 1): the precise per-tool required privilege is NOT emitted into the MCP tool
+payload today (verified against the live catalog: tools carry `risk`, `requiresConfirmation`,
+`sourceModule`, `dependentModules` — no role/privilege field). So this policy uses a COARSE
+role-tier heuristic over the signals we DO have — tool `risk`, mutation flag, owning
+`sourceModule` — versus the caller's selected role. It is deliberately run in SHADOW mode first
+(log what it WOULD withhold) so we can collect real data before enforcing, then loosen.
+
+F2b replaces the role-tier heuristic with the real endpoint→privilege mapping (emitted by the
+MCP tool source, or an agent-side tool→privilege map for the high-risk subset) + a drift test.
+
+Pure functions only (no I/O) so eval/role_scope_shadow.py can gate them deterministically.
+"""
+from __future__ import annotations
+
+# Caller role tiers, lowest → highest privilege.
+_TIERS = ("viewer", "editor", "admin")
+_TIER_RANK = {t: i for i, t in enumerate(_TIERS)}
+
+# Role-name markers → tier. Matched case-insensitively as substrings of the selected role.
+_ADMIN_MARKERS = ("SUPER_ADMIN", "HUB_ADMIN", "SYS_ADMIN", "ADMIN")
+_EDITOR_MARKERS = ("EDITOR", "APPROVER", "MANAGER", "PREPARER", "ANALYST", "CREATOR")
+
+# Modules whose MUTATIONS are inherently privileged regardless of the risk label.
+_SENSITIVE_MODULES = ("ADMINISTRATION", "AUTHENTICATION", "GLOBAL")
+
+
+def role_tier(role: str | None) -> str:
+    """Map a selected-role string to a coarse tier. '' / None → 'unknown' (fail-open, flagged)."""
+    r = (role or "").strip().upper()
+    if not r:
+        return "unknown"
+    if any(m in r for m in _ADMIN_MARKERS):
+        return "admin"
+    if any(m in r for m in _EDITOR_MARKERS):
+        return "editor"
+    return "viewer"
+
+
+def required_tier(risk: str | None, is_mutation: bool, source_module: str | None) -> str:
+    """The minimum caller tier this tool should require, from risk + mutation + owning module."""
+    rk = (risk or "MEDIUM").strip().upper()
+    mod = (source_module or "").strip().upper()
+    if is_mutation and mod in _SENSITIVE_MODULES:
+        return "admin"
+    if rk == "CRITICAL" or (rk == "HIGH" and is_mutation):
+        return "admin"
+    if is_mutation or rk == "HIGH":
+        return "editor"
+    return "viewer"
+
+
+def capability_decision(
+    risk: str | None, is_mutation: bool, source_module: str | None, caller_role: str | None
+) -> tuple[bool, str]:
+    """Return (allow, reason). An 'unknown' caller tier fails OPEN (allow) but is flagged in the
+    reason, so shadow data separates genuine passes from missing-identity passes (an F1 signal)."""
+    need = required_tier(risk, is_mutation, source_module)
+    tier = role_tier(caller_role)
+    if tier == "unknown":
+        return True, f"unknown-role:allow(need={need})"
+    if _TIER_RANK[tier] >= _TIER_RANK[need]:
+        return True, f"ok:{tier}>={need}"
+    return False, f"insufficient:{tier}<{need}"

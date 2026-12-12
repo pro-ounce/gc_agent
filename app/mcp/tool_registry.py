@@ -201,6 +201,7 @@ class ToolRegistry:
             if picked:
                 schemas = [_to_tool_schema(t) for t in picked]
                 _apply_slim(schemas, slim)
+                schemas = self._role_scope_shadow(schemas, request_headers)  # C9 capability scoping
                 return _log_schema_cost(schemas, len(tools))
         if runtime_config.get_bool("CHATBOT_READ_ONLY"):
             # Never OFFER mutations to the model — it can't call what it can't see.
@@ -334,11 +335,57 @@ class ToolRegistry:
                 allowed.add(sc)
         return allowed
 
+    def _role_scope_shadow(
+        self, schemas: list[dict[str, Any]], request_headers: dict[str, str] | None
+    ) -> list[dict[str, Any]]:
+        """C9 offer-time capability (role/privilege) scoping — the agent is the capability-level
+        PEP for its own tool path. MODE (runtime_config `AGENT_ROLE_SCOPE_MODE`):
+          • 'shadow' (default) — LOG the tools the capability policy would withhold for the
+            caller's role, but offer everything unchanged (collect data, enforce nothing).
+          • 'strict' — actually withhold them (never emptying the offered set).
+          • 'off' — no-op.
+        Independent of app (module) scoping. Never raises — scoping must not break chat."""
+        mode = (runtime_config.get_str("AGENT_ROLE_SCOPE_MODE") or "shadow").strip().lower()
+        if mode == "off" or not schemas:
+            return schemas
+        try:
+            from ..services import ecosystem as eco
+            from . import role_policy as rp
+            role = eco.selected_role(request_headers) or ""
+            meta = {t.name: t for t in self._cache}
+            would_deny: list[str] = []
+            for s in schemas:
+                name = (s.get("function", {}) or {}).get("name", "")
+                t = meta.get(name)
+                if not t:
+                    continue  # unknown tool meta → keep (fail-open)
+                allow, _reason = rp.capability_decision(
+                    t.risk_level, is_mutation(name), (t.raw or {}).get("sourceModule"), role)
+                if not allow:
+                    would_deny.append(name)
+            if would_deny:
+                M.tool_role_scope.labels(mode).inc(len(would_deny))
+                log.bind(func="role_scope", mode=mode, role_tier=rp.role_tier(role),
+                         would_deny=len(would_deny), offered=len(schemas),
+                         sample=would_deny[:12]).info(
+                    f"role-scope[{mode}]: {len(would_deny)}/{len(schemas)} offered tools fail the "
+                    f"capability policy for role-tier '{rp.role_tier(role)}'")
+            if mode == "strict" and would_deny:
+                deny = set(would_deny)
+                kept = [s for s in schemas
+                        if (s.get("function", {}) or {}).get("name", "") not in deny]
+                return kept or schemas   # never empty — belt-and-suspenders
+            return schemas               # shadow: offer unchanged
+        except Exception as exc:  # noqa: BLE001 — scoping must never break chat
+            log.bind(func="role_scope").warning(f"role scoping failed (open): {exc}")
+            return schemas
+
     async def _scope_schemas(self, schemas: list[dict[str, Any]],
                              request_headers: dict[str, str] | None) -> list[dict[str, Any]]:
         """Withhold schemas for tools KNOWN to belong to ANOTHER module. Allow-unknown + fail-open:
         a tool whose module we can't identify, or when the current module can't be resolved, is
         kept — so the current app's, administration's and reporting's tools are never withheld."""
+        schemas = self._role_scope_shadow(schemas, request_headers)  # C9 capability scoping (own flag)
         if not runtime_config.get_bool("AGENT_TOOL_APP_SCOPING"):
             return schemas
         try:
