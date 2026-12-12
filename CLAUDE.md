@@ -65,6 +65,25 @@ Eval gate before shipping routing/model changes: `APP_SKIP_INIT=1 PYTHONPATH=/ap
 (router_eval, classifier_eval, tool_calling_models, history_archive, …). Admin console:
 `https://sparkbee.proounce.ai/gc-agent/admin`.
 
+**⚠️ Config precedence — don't trust `.env.local` for the live model.** The LIVE `LLM_MODEL`, `TOOL_RAG_*`
+and `LLM_KEEP_ALIVE` come from the **admin console → `runtime_config`, persisted in OpenSearch** (doc
+`admin:runtime_config` in `agent-kv`); `.env.local` is only the FALLBACK. `/health` + `/actuator/info` may
+echo the stale env model — trust `GET /admin/config` (change via `POST {"updates":{"LLM_MODEL":"…"}}`).
+**LLM host = NVIDIA GB10 (DGX Spark); the Ollama unit is `ollama.service`, NOT `gc-ollama`.** ⚠️ Ollama
+0.32.3 can't offload big models to the GB10 GPU → they run on **CPU**, so the serving model must stay
+SMALL (currently `qwen2.5:7b`; `qwen2.5:14b` emits garbage — avoid). Agent not responding? `deploy/chat-test.sh`
+to repro, then check RAM: a near-OOM box makes `nomic-embed-text` embeds return empty → RAG finds no tools
+→ `select_tools` floods the model with ALL 1295 tools → multi-minute replies. Fix: `sudo systemctl restart
+ollama.service` (frees RAM, restores embeds). Keep `TOOL_RAG_ENABLED=true` — it's the tool-narrower, not an optional.
+
+**Chat endpoints — production vs dev (don't confuse them).** The widget/UI calls the **platform router**:
+`POST /ai-service/{agent}/reply/stream` (SSE; `{agent}`=`chatbot`), plus `/ai-service/{agent}/reply`,
+`/confirm/stream`, and `GET /ai-service/{agent}/reply/questions|history`. **`POST /api/chat` (chat_router)
+is a DEV/test endpoint** — it's what `deploy/chat-test.sh` hits, and it exercises the reply *engine* but
+NOT the real UI path, auth, or SSE. A proper smoke/gate for "the UI works" must call
+`/ai-service/chatbot/reply` with the platform auth headers (JWT + base64 `X-Selected-App`/`X-Selected-Role`),
+not `/api/chat`. (chat-test.sh should be extended or paired with a platform-endpoint smoke test.)
+
 ## TLS certs — Vault (PEM) + Nexus (JKS) → /etc/certs/<domain>
 ```bash
 sudo /apps/deploy-certs.sh <domain>               # fetch + install + reload apache2 + restart gc-mw
