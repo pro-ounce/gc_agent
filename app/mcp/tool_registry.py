@@ -345,7 +345,8 @@ class ToolRegistry:
           • 'strict' — actually withhold them (never emptying the offered set).
           • 'off' — no-op.
         Independent of app (module) scoping. Never raises — scoping must not break chat."""
-        mode = (runtime_config.get_str("AGENT_ROLE_SCOPE_MODE") or "shadow").strip().lower()
+        raw = (runtime_config.get_str("AGENT_ROLE_SCOPE_MODE") or "").strip().lower()
+        mode = raw if raw in ("shadow", "strict", "off") else "shadow"  # unset/"none" → shadow
         if mode == "off" or not schemas:
             return schemas
         try:
