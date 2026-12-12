@@ -11,10 +11,15 @@ Usage:
 """
 from __future__ import annotations
 
+import contextvars
 import time
 from typing import Any
 
 from ..commons import metrics as M
+
+# F1: the caller's resolved MW access for the current select_tools call, set by the async
+# _assertion_shadow and read by the sync _role_scope_shadow (same asyncio task → isolated per call).
+_caller_access_ctx: contextvars.ContextVar = contextvars.ContextVar("caller_access", default=None)
 from ..commons.config import cfg
 from ..commons.flags import flags
 from ..commons.logger import get_logger
@@ -346,6 +351,7 @@ class ToolRegistry:
         try:
             from ..services import identity as idn
             acc = await idn.caller_access(request_headers)
+            _caller_access_ctx.set(acc)   # hand it to the sync C9 policy (same task)
             if not acc.resolved:
                 return  # MW lookup failed → nothing verified (fail-open)
             chk = idn.check_assertions(request_headers, acc)
@@ -379,10 +385,18 @@ class ToolRegistry:
             return schemas
         try:
             from ..services import ecosystem as eco
+            from ..services import identity as idn
             from . import role_policy as rp
             from . import role_scope_stats as rss
-            role = eco.selected_role(request_headers) or ""
-            tier = rp.role_tier(role)
+            asserted_tier = rp.role_tier(eco.selected_role(request_headers) or "")
+            # F1: decide on the caller's AUTHORITATIVE tier when their real MW access resolved
+            # (honor a verified selected role; else use their real roles) — else the asserted header.
+            acc = _caller_access_ctx.get()
+            if acc is not None:
+                roleset, src = idn.authoritative_roleset(request_headers, acc)
+                tier = rp.max_tier(roleset)
+            else:
+                tier, src = asserted_tier, "asserted"
             meta = {t.name: t for t in self._cache}
             would_deny: list[str] = []
             deny_modules: list[str] = []
@@ -392,19 +406,19 @@ class ToolRegistry:
                 if not t:
                     continue  # unknown tool meta → keep (fail-open)
                 mod = (t.raw or {}).get("sourceModule")
-                allow, _reason = rp.capability_decision(
-                    t.risk_level, is_mutation(name), mod, role)
+                allow, _reason = rp.capability_decision_tier(
+                    t.risk_level, is_mutation(name), mod, tier)
                 if not allow:
                     would_deny.append(name)
                     deny_modules.append((mod or "").upper())
             rss.stats.record(mode, tier, len(schemas), would_deny, deny_modules)
             if would_deny:
                 M.tool_role_scope.labels(mode).inc(len(would_deny))
-                log.bind(func="role_scope", mode=mode, role_tier=tier,
-                         would_deny=len(would_deny), offered=len(schemas),
-                         sample=would_deny[:12]).info(
+                log.bind(func="role_scope", mode=mode, role_tier=tier, role_source=src,
+                         asserted_tier=asserted_tier, would_deny=len(would_deny),
+                         offered=len(schemas), sample=would_deny[:12]).info(
                     f"role-scope[{mode}]: {len(would_deny)}/{len(schemas)} offered tools fail the "
-                    f"capability policy for role-tier '{tier}'")
+                    f"capability policy for tier '{tier}' (source={src}, asserted={asserted_tier})")
             if mode == "strict" and would_deny:
                 deny = set(would_deny)
                 kept = [s for s in schemas

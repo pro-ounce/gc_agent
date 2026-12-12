@@ -57,15 +57,29 @@ def required_tier(risk: str | None, is_mutation: bool, source_module: str | None
     return "viewer"
 
 
+def max_tier(roles) -> str:
+    """Highest tier across a set/iterable of role names (a user acts at their strongest role).
+    'unknown' when empty or nothing resolves — callers treat that as fail-open."""
+    ranks = [_TIER_RANK[role_tier(r)] for r in roles if r and role_tier(r) != "unknown"]
+    if not ranks:
+        return "unknown"
+    return _TIERS[max(ranks)]
+
+
+def capability_decision_tier(
+    risk: str | None, is_mutation: bool, source_module: str | None, caller_tier: str
+) -> tuple[bool, str]:
+    """Core decision from an already-resolved caller TIER. 'unknown' fails OPEN (flagged)."""
+    need = required_tier(risk, is_mutation, source_module)
+    if caller_tier == "unknown":
+        return True, f"unknown-role:allow(need={need})"
+    if _TIER_RANK.get(caller_tier, -1) >= _TIER_RANK[need]:
+        return True, f"ok:{caller_tier}>={need}"
+    return False, f"insufficient:{caller_tier}<{need}"
+
+
 def capability_decision(
     risk: str | None, is_mutation: bool, source_module: str | None, caller_role: str | None
 ) -> tuple[bool, str]:
-    """Return (allow, reason). An 'unknown' caller tier fails OPEN (allow) but is flagged in the
-    reason, so shadow data separates genuine passes from missing-identity passes (an F1 signal)."""
-    need = required_tier(risk, is_mutation, source_module)
-    tier = role_tier(caller_role)
-    if tier == "unknown":
-        return True, f"unknown-role:allow(need={need})"
-    if _TIER_RANK[tier] >= _TIER_RANK[need]:
-        return True, f"ok:{tier}>={need}"
-    return False, f"insufficient:{tier}<{need}"
+    """(allow, reason) from a single caller ROLE name (convenience over capability_decision_tier)."""
+    return capability_decision_tier(risk, is_mutation, source_module, role_tier(caller_role))

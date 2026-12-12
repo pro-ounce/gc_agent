@@ -10,7 +10,8 @@ import base64
 import sys
 
 sys.path.insert(0, ".")
-from app.services.identity import CallerAccess, check_assertions  # noqa: E402
+from app.mcp.role_policy import max_tier  # noqa: E402
+from app.services.identity import CallerAccess, authoritative_roleset, check_assertions  # noqa: E402
 
 
 def h(app="", role=""):
@@ -43,9 +44,27 @@ CASES = [
     (UNRESOLVED, "SMART_HUB", "Program Admin", True, True, False, "unresolved access -> fail-open, no flag"),
 ]
 
+# authoritative_roleset + max_tier: (access, app, role, exp_source, exp_tier, note)
+ROLESET_CASES = [
+    (ACC, "SMART_HUB", "Viewer", "asserted-verified", "viewer", "verified viewer selection honored (though also admin)"),
+    (ACC, "SMART_HUB", "Super Admin", "asserted-verified", "admin", "verified admin selection"),
+    (ACC, "REPORTING", "Super Admin", "effective", "editor", "SPOOFED admin claim rejected -> real roles (analyst=editor)"),
+    (ACC, "SMART_HUB", "", "effective", "admin", "no claim -> real roles, max tier admin"),
+    (ACC, "FORMULATION", "Analyst", "no-effective", "editor", "no access in app -> fall open to claim tier"),
+    (UNRESOLVED, "REPORTING", "Super Admin", "unresolved", "admin", "MW down -> fall open to claim"),
+]
+
 
 def main() -> int:
     fails = 0
+    for acc, app, role, exp_src, exp_tier, note in ROLESET_CASES:
+        roles, src = authoritative_roleset(h(app, role), acc)
+        tier = max_tier(roles)
+        ok = (src == exp_src) and (tier == exp_tier)
+        if not ok:
+            fails += 1
+        print(f"[{'ok ' if ok else 'FAIL'}] roleset app={app:12} role={role:14} "
+              f"src={src:18}(w{exp_src:18}) tier={tier:7}(w{exp_tier:7}) — {note}")
     for acc, app, role, exp_app, exp_role, exp_mm, note in CASES:
         chk = check_assertions(h(app, role), acc)
         ok = (chk.app_ok == exp_app) and (chk.role_ok == exp_role) and (chk.mismatch == exp_mm)

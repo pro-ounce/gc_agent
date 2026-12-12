@@ -105,3 +105,26 @@ def check_assertions(headers: dict[str, str] | None, access: CallerAccess) -> As
         if role:  # a role is only verifiable within an asserted application
             chk.role_ok = any(_norm(role) == _norm(e) for e in eff)
     return chk
+
+
+def authoritative_roleset(
+    headers: dict[str, str] | None, access: CallerAccess
+) -> tuple[set[str], str]:
+    """The role(s) capability decisions should be made on, and where they came from:
+      • 'asserted-verified' — the widget's selected role IS one the caller really holds → honor it
+        (the user's chosen working context).
+      • 'effective' — the selected role is absent or NOT held → ignore the claim, use the caller's
+        REAL roles for the app (max tier decides).
+      • 'unresolved' / 'no-effective' — MW lookup failed, or the caller has no roles in the app →
+        fall open to the asserted role (or empty).
+    This is what turns C9 from trusting the header into enforcing on reality."""
+    asserted = eco.selected_role(headers)
+    app = eco.selected_app_code(headers)
+    if not access.resolved:
+        return ({asserted} if asserted else set()), "unresolved"
+    eff = access.roles_for(app) if app else set()
+    if asserted and any(_norm(asserted) == _norm(e) for e in eff):
+        return {asserted}, "asserted-verified"
+    if eff:
+        return set(eff), "effective"
+    return ({asserted} if asserted else set()), "no-effective"
