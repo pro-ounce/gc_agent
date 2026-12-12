@@ -67,14 +67,16 @@ def _ip_allowed(client: str, allowed: list[str]) -> bool:
 
 
 def _guard(request: Request) -> None:
-    """Optional loopback/allow-list guard (mirrors app.security.actuator.allowed-ips).
-    Entries may be exact IPs or CIDR networks — e.g. 127.0.0.1,::1,192.168.0.0/24."""
-    allowed = cfg.ACTUATOR_ALLOWED_IPS
-    if not allowed:
-        return
+    """Fail-CLOSED allow-list guard for /actuator + /admin (mirrors
+    app.security.actuator.allowed-ips). When UNCONFIGURED it defaults to loopback-only — the
+    control plane is NEVER open to the network. The agent binds 0.0.0.0, so an empty allow-list
+    previously left /admin + /actuator reachable (and able to restart services, read config)
+    from any host that could reach the port. Entries are exact IPs or CIDR networks, e.g.
+    127.0.0.1,::1,192.168.0.0/24 — set them to widen beyond loopback (e.g. an admin subnet)."""
+    allowed = cfg.ACTUATOR_ALLOWED_IPS or ["127.0.0.1", "::1"]
     client = request.client.host if request.client else ""
     if not _ip_allowed(client, allowed):
-        raise HTTPException(status_code=403, detail="actuator access restricted")
+        raise HTTPException(status_code=403, detail="actuator/admin access restricted")
 
 
 def _comp(status: str, **details) -> dict:
