@@ -1242,7 +1242,7 @@
       +'<span class="btns"><button id="rs-reset" class="btn" style="padding:5px 11px">Reset counters</button>'
       +'<button id="rs-refresh" class="btn" style="padding:5px 11px">Refresh</button></span></div>'
       +'<div class="def" style="margin-top:4px">The agent is the capability-level authorization point for its own tool path, deciding on the caller’s <b>real</b> MW roles (F1). '
-      +'All controls are shadow-first — toggle each in Settings → Security. Live counters since last restart; the durable record is the '
+      +'All controls are shadow-first — toggle each in Settings → Security controls. Live counters since last restart; the durable record is the '
       +'<span class="mono">role_scope</span> / <span class="mono">exec-authz</span> / <span class="mono">risk</span> log stream.</div>'
       +'<div id="sec-modes" style="margin-top:10px;display:flex;flex-wrap:wrap"></div>'
       +'<div id="rs-status" role="status" aria-live="polite" class="def" style="min-height:14px"></div></div>'
@@ -1301,7 +1301,7 @@
         +'<div class="hz-end"><span class="mono" style="color:var(--amber);font-weight:600">'+r.would_deny+'</span><span class="mono def" style="font-size:11px">/'+r.offered+'</span></div></div>';
     }).join("") || '<div class="def">No denials recorded yet.</div>';
     body.innerHTML =
-      '<div class="lbl" style="margin:2px 0 8px">Capability scoping (C9) — <span class="mono">'+esc(d.mode||"shadow")+'</span> · '+d.evals+' evals · '+d.evals_with_denies+' with ≥1 withhold</div>'
+      '<div class="lbl" style="margin:2px 0 8px">Capability scoping (C9) — '+d.evals+' evals · '+d.evals_with_denies+' with ≥1 withhold</div>'
       +'<div class="cards" style="margin-bottom:14px">'
       +'<div class="card"><div class="lbl">By role tier</div><div style="margin-top:6px">'+tierRows+'</div></div>'
       +'<div class="card"><div class="lbl">Modules withheld</div><div style="margin-top:6px">'+modRows+'</div></div>'

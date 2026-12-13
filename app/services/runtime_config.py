@@ -110,19 +110,19 @@ def _param_specs() -> list[dict]:
         _spec("LOG_USER_PROMPTS", "Log user prompts", "Feature flags", "bool", flags.log_user_prompts,
               "Log each question + the tools RAG retrieved (chat_prompt line)."),
         # ── Security (C9 capability scoping + F1 identity) ──
-        _spec("AGENT_ROLE_SCOPE_MODE", "Capability scoping (C9)", "Security", "select", "shadow",
+        _spec("AGENT_ROLE_SCOPE_MODE", "Capability scoping (C9)", "Security controls", "select", "shadow",
               "How C9 scopes offered tools to the caller's role. shadow = log what it WOULD withhold "
               "(no enforcement); strict = actually withhold (writes gated by role; never empties the "
               "set); off = disabled. Decides on the caller's real MW roles (F1), not the widget claim.",
               options=["shadow", "strict", "off"]),
-        _spec("AGENT_IDENTITY_SHADOW", "Identity mismatch log (F1)", "Security", "select", "shadow",
+        _spec("AGENT_IDENTITY_SHADOW", "Identity mismatch log (F1)", "Security controls", "select", "shadow",
               "Log when the widget's self-asserted app/role is NOT in the caller's real MW access. "
               "shadow = log + count; off = disabled.", options=["shadow", "off"]),
-        _spec("AGENT_EXEC_AUTHZ_MODE", "Execute-time authz (C3)", "Security", "select", "shadow",
+        _spec("AGENT_EXEC_AUTHZ_MODE", "Execute-time authz (C3)", "Security controls", "select", "shadow",
               "Fail-closed capability check at tool EXECUTION (writes only; the execute-time twin of "
               "C9). shadow = log what it WOULD block; strict = block + audit a write the caller's role "
               "can't perform; off = disabled.", options=["shadow", "strict", "off"]),
-        _spec("AGENT_RISK_ENGINE", "Risk engine (C7)", "Security", "bool", True,
+        _spec("AGENT_RISK_ENGINE", "Risk engine (C7)", "Security controls", "bool", True,
               "Aggregate the agent's security signals (integrity/capability denials, identity "
               "mismatch) into a live per-caller risk score; log an advisory event on elevated/high. "
               "Observability only — no enforcement."),
