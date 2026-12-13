@@ -135,6 +135,21 @@ async def admin_role_scope_reset(request: Request):
     return stats.snapshot()
 
 
+@router.get("/admin/risk", summary="C7 live risk engine — per-caller signal scores")
+async def admin_risk(request: Request):
+    _guard(request)
+    from ..services.risk_engine import store
+    return store.snapshot()
+
+
+@router.post("/admin/risk/reset", summary="Clear the live C7 risk-engine counters")
+async def admin_risk_reset(request: Request):
+    _guard(request)
+    from ..services.risk_engine import store
+    store.reset()
+    return store.snapshot()
+
+
 # ── per-application balloon overrides (admin-editable widget suggestions) ────────
 @router.get("/admin/balloons", summary="Applications + their pinned balloon overrides")
 async def admin_get_balloons(request: Request):

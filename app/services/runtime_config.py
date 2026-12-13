@@ -122,6 +122,10 @@ def _param_specs() -> list[dict]:
               "Fail-closed capability check at tool EXECUTION (writes only; the execute-time twin of "
               "C9). shadow = log what it WOULD block; strict = block + audit a write the caller's role "
               "can't perform; off = disabled.", options=["shadow", "strict", "off"]),
+        _spec("AGENT_RISK_ENGINE", "Risk engine (C7)", "Security", "bool", True,
+              "Aggregate the agent's security signals (integrity/capability denials, identity "
+              "mismatch) into a live per-caller risk score; log an advisory event on elevated/high. "
+              "Observability only — no enforcement."),
     ]
     # Seasonal-hints tunables (defined in services/seasonal.py so each season owns its own config).
     try:

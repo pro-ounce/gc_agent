@@ -20,6 +20,15 @@ from ..commons import metrics as M
 # F1: the caller's resolved MW access for the current select_tools call, set by the async
 # _assertion_shadow and read by the sync _role_scope_shadow (same asyncio task → isolated per call).
 _caller_access_ctx: contextvars.ContextVar = contextvars.ContextVar("caller_access", default=None)
+
+
+def _risk_note(headers, kind: str, detail: str = "") -> None:
+    """C7: feed a security signal to the live risk engine. Fire-and-forget."""
+    try:
+        from ..services import risk_engine as _rk
+        _rk.note(headers, kind, detail)
+    except Exception:  # noqa: BLE001
+        pass
 from ..commons.config import cfg
 from ..commons.flags import flags
 from ..commons.logger import get_logger
@@ -379,6 +388,7 @@ class ToolRegistry:
                 log.bind(func="exec_authz", mode=mode, tool=tool_name, tier=tier,
                          role_source=src, reason=reason, severity="medium").info(
                     f"exec-authz[shadow]: {tool_name} would be blocked for tier '{tier}' ({reason})")
+                _risk_note(request_headers, "capability_would_block", tool_name)
                 return None
             return reason                           # strict → execute() blocks + audits
         except Exception as exc:  # noqa: BLE001 — authz must never break execution on error
@@ -410,6 +420,7 @@ class ToolRegistry:
                      caller_apps=len(acc.apps()), severity="medium").info(
                 f"identity-shadow: self-asserted {kind} not in caller's real access "
                 f"(app={chk.app_asserted!r} ok={chk.app_ok}; role={chk.role_asserted!r} ok={chk.role_ok})")
+            _risk_note(request_headers, "identity_mismatch", kind)
         except Exception as exc:  # noqa: BLE001 — identity shadow must never break chat
             log.bind(func="identity_shadow").warning(f"identity shadow failed (open): {exc}")
 
@@ -1006,6 +1017,7 @@ class ToolRegistry:
             log.bind(func="execute_tool", event="tool_call_denied", tool=tool_name,
                      reason=_deny, severity="high").warning(
                 f"BLOCKED disallowed tool call {tool_name}: {_deny}")
+            _risk_note(request_headers, "integrity_deny", tool_name)
             return ToolResult(
                 tool_name=tool_name,
                 success=False,
@@ -1021,6 +1033,7 @@ class ToolRegistry:
             log.bind(func="execute_tool", event="tool_call_denied", tool=tool_name,
                      reason=f"capability:{_authz}", severity="high").warning(
                 f"BLOCKED unauthorized tool call {tool_name}: {_authz}")
+            _risk_note(request_headers, "capability_deny", tool_name)
             return ToolResult(
                 tool_name=tool_name,
                 success=False,
