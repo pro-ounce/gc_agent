@@ -348,6 +348,43 @@ class ToolRegistry:
                 allowed.add(sc)
         return allowed
 
+    async def _exec_authz(self, tool_name: str, request_headers: dict[str, str] | None) -> str | None:
+        """C3 execute-time capability authorization (fail-closed) — the execute-time twin of C9's
+        offer-time scoping, so a write the model calls that was never OFFERED (the never-empty
+        fallback, history replay, a jailbreak) is still stopped. Only MUTATIONS are gated: reads are
+        open (the MW scopes rows), and gating reads would recurse through caller_access's own read.
+        Decides on the caller's AUTHORITATIVE role (F1). MODE (`AGENT_EXEC_AUTHZ_MODE`): shadow
+        (default — log would-block, do NOT deny) / strict (block + audit) / off. Fail-open on any
+        error. Returns a deny reason ONLY in strict mode (→ execute() blocks + audits); else None."""
+        mode = (runtime_config.get_str("AGENT_EXEC_AUTHZ_MODE") or "shadow").strip().lower()
+        if mode not in ("shadow", "strict"):       # off / unset-to-off → no-op
+            return None
+        if not is_mutation(tool_name):             # reads open; also avoids caller_access recursion
+            return None
+        try:
+            from ..services import identity as idn
+            from . import role_policy as rp
+            tool = await self.get_tool(tool_name)
+            if tool is None:
+                return None                         # unknown tool meta → fail-open
+            acc = await idn.caller_access(request_headers)
+            roleset, src = idn.authoritative_roleset(request_headers, acc)
+            tier = rp.max_tier(roleset)
+            allow, reason = rp.capability_decision_tier(
+                tool.risk_level, True, (tool.raw or {}).get("sourceModule"), tier)
+            if allow:
+                return None
+            M.exec_authz_total.labels(mode).inc()
+            if mode == "shadow":
+                log.bind(func="exec_authz", mode=mode, tool=tool_name, tier=tier,
+                         role_source=src, reason=reason, severity="medium").info(
+                    f"exec-authz[shadow]: {tool_name} would be blocked for tier '{tier}' ({reason})")
+                return None
+            return reason                           # strict → execute() blocks + audits
+        except Exception as exc:  # noqa: BLE001 — authz must never break execution on error
+            log.bind(func="exec_authz").warning(f"exec authz failed (open): {exc}")
+            return None
+
     async def _assertion_shadow(self, request_headers: dict[str, str] | None) -> None:
         """F1 shadow: compare the widget's self-asserted selected app/role against the caller's
         REAL access from the MW (getActiveUserAppRolesByUserId), and LOG mismatches — the data that
@@ -973,6 +1010,21 @@ class ToolRegistry:
                 tool_name=tool_name,
                 success=False,
                 error=f"blocked: {_deny}",
+                duration_ms=0.0,
+            )
+        # ── C3: execute-time capability authorization (fail-closed; writes only, authoritative role) ──
+        # The offer-time scope (C9) can be bypassed — the never-empty fallback, a history replay, a
+        # jailbreak — so a write the caller's role may not perform is also stopped at execution.
+        _authz = await self._exec_authz(tool_name, request_headers)
+        if _authz:
+            M.tool_exec_total.labels(tool_name, "denied").inc()
+            log.bind(func="execute_tool", event="tool_call_denied", tool=tool_name,
+                     reason=f"capability:{_authz}", severity="high").warning(
+                f"BLOCKED unauthorized tool call {tool_name}: {_authz}")
+            return ToolResult(
+                tool_name=tool_name,
+                success=False,
+                error="blocked: not permitted for your role",
                 duration_ms=0.0,
             )
         start = _time.perf_counter()

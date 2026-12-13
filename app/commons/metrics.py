@@ -67,6 +67,8 @@ tool_exec_duration = Histogram("agent_tool_execution_duration_seconds", "Tool ex
 tool_role_scope = Counter("agent_tool_role_scope_total", "Tools failing the C9 capability policy", ["mode"], registry=registry)
 # F1 identity — caller's self-asserted app/role not matching their real MW access ("app"/"role")
 identity_assertion_mismatch = Counter("agent_identity_assertion_mismatch_total", "Self-asserted app/role not in caller's real access", ["kind"], registry=registry)
+# C3 execute-time capability authz — mutations the caller's role would (shadow) / did (strict) not permit
+exec_authz_total = Counter("agent_exec_authz_total", "Mutations failing C3 execute-time capability authz", ["mode"], registry=registry)
 
 # ── MCP ──────────────────────────────────────────────────────────────────────────
 mcp_requests_total = Counter("agent_mcp_requests_total", "MCP requests", ["op", "outcome"], registry=registry)

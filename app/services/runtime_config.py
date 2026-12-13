@@ -118,6 +118,10 @@ def _param_specs() -> list[dict]:
         _spec("AGENT_IDENTITY_SHADOW", "Identity mismatch log (F1)", "Security", "select", "shadow",
               "Log when the widget's self-asserted app/role is NOT in the caller's real MW access. "
               "shadow = log + count; off = disabled.", options=["shadow", "off"]),
+        _spec("AGENT_EXEC_AUTHZ_MODE", "Execute-time authz (C3)", "Security", "select", "shadow",
+              "Fail-closed capability check at tool EXECUTION (writes only; the execute-time twin of "
+              "C9). shadow = log what it WOULD block; strict = block + audit a write the caller's role "
+              "can't perform; off = disabled.", options=["shadow", "strict", "off"]),
     ]
     # Seasonal-hints tunables (defined in services/seasonal.py so each season owns its own config).
     try:
