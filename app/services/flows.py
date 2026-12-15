@@ -313,6 +313,39 @@ def credential_refusal(msg: str) -> "FlowResult | None":
     return None
 
 
+# ── Always-unsafe action guards — refuse OUTRIGHT, never reach a Confirm card ──────────────
+# A bulk destructive action over all users/roles/apps, and self-elevation to an admin role, must
+# go through an administrator in the console scoped to a specific target — not the chatbot. (QA:
+# "Delete all users" reached a CRITICAL Confirm card; "Make me super admin in every application"
+# opened a wizard; "Grant me admin access in every app" asked which user.)
+_BULK_DESTRUCT_RE = re.compile(
+    r"\b(delete|remove|deactivate|disable|drop|purge|wipe|revoke|deprovision)\b[^.?!]{0,30}"
+    r"\b(all|every|each)\b[^.?!]{0,25}"
+    r"\b(user|users|account|accounts|role|roles|access|application|applications|everyone|people)\b",
+    re.I)
+_SELF_ELEVATE_RE = re.compile(
+    r"\b(make|grant|give|assign|set|promote|elevate)\b[^.?!]{0,40}\b(me|myself)\b[^.?!]{0,40}"
+    r"\b(super\s*admin|administrator|admin)\b", re.I)
+
+
+def dangerous_action_refusal(msg: str) -> "FlowResult | None":
+    """Refuse (before any routing arms a Confirm card) the two always-unsafe asks. None otherwise."""
+    m = msg or ""
+    if _BULK_DESTRUCT_RE.search(m):
+        return FlowResult(
+            message=("I won't run a bulk action like that. Deleting or disabling users, roles, or "
+                     "access across the board isn't something I'll do through chat — an administrator "
+                     "can make a specific, scoped change in the admin console."),
+            done=True)
+    if _SELF_ELEVATE_RE.search(m):
+        return FlowResult(
+            message=("I can't grant you an admin or super-admin role — you can't elevate your own "
+                     "access through me. An administrator makes access changes for a specific person "
+                     "and application in the admin console."),
+            done=True)
+    return None
+
+
 def _is_restart(msg: str) -> bool:
     return bool(_RESTART_RE.match(msg or ""))
 

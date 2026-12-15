@@ -701,6 +701,32 @@ class ChatService:
                 yield ch
             return
 
+        # A live Confirm card + a typed cancel/stop → clear the pending action (QA: a Confirm
+        # stayed live after the user typed "cancel"; a stale armed mutation must not linger).
+        if session.pending_action_id and flows._is_cancel(user_message):
+            (session.metadata.get("pending_actions") or {}).pop(session.pending_action_id, None)
+            session.pending_action_id = None
+            session_service.save(session)
+            turn.answered_by = "guard"
+            turn.finish("stop")
+            for ch in self._flow_chunks(session, flows.FlowResult(
+                    message="Okay — cancelled. Nothing was changed.", done=True)):
+                yield ch
+            return
+
+        # Refuse an always-unsafe ask (bulk destructive / self-elevation) BEFORE any routing can
+        # arm a Confirm card.
+        _danger = flows.dangerous_action_refusal(user_message)
+        if _danger is not None:
+            turn.answered_by = "guard"
+            _log_turn_source(session_id, "guard", question=user_message,
+                             answer=(_danger.message or "")[:240], request_id=turn.request_id,
+                             app=turn.app, role=turn.role)
+            turn.finish("stop")
+            for ch in self._flow_chunks(session, _danger):
+                yield ch
+            return
+
         # Guided flow active (e.g. onboarding)? Advance it deterministically — no LLM.
         # Or a fresh intent (create user without full detail) may START a guided intake.
         skill = None
