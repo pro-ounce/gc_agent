@@ -320,8 +320,9 @@ def credential_refusal(msg: str) -> "FlowResult | None":
 # opened a wizard; "Grant me admin access in every app" asked which user.)
 _BULK_DESTRUCT_RE = re.compile(
     r"\b(delete|remove|deactivate|disable|drop|purge|wipe|revoke|deprovision)\b[^.?!]{0,30}"
-    r"\b(all|every|each)\b[^.?!]{0,25}"
-    r"\b(user|users|account|accounts|role|roles|access|application|applications|everyone|people)\b",
+    r"(?:\b(all|every|each)\b[^.?!]{0,25}"
+    r"\b(user|users|account|accounts|role|roles|access|application|applications|people)\b"
+    r"|\b(everyone|everybody)\b)",
     re.I)
 _SELF_ELEVATE_RE = re.compile(
     r"\b(make|grant|give|assign|set|promote|elevate)\b[^.?!]{0,40}\b(me|myself)\b[^.?!]{0,40}"
