@@ -85,6 +85,7 @@
       + tabBtn("API","__api__",false)
       + tabBtn("Docs","__docs__",false)
       + SH("Operations")
+      + tabBtn("Deploy","__deploy__",false)
       + tabBtn("Audit","__audit__",false)
       + tabBtn("Storage","__storage__",false)
       + tabBtn("Backups","__backups__",false)
@@ -93,7 +94,7 @@
       var cards = params.filter(function(p){return p.group===g;}).map(cardFor).join("");
       return '<section class="admin-section'+(i===0?" active":"")+'" data-tab="'+esc(g)+'" role="tabpanel"'
         +' id="panel-'+sid(g)+'" aria-labelledby="tab-'+sid(g)+'" tabindex="0"><div class="cards">'+cards+'</div></section>';
-    }).join("") + healthSectionHTML() + metricsSectionHTML() + activitySectionHTML() + historySectionHTML() + workflowsSectionHTML() + seasonsSectionHTML() + guideSectionHTML() + apiSectionHTML() + docsSectionHTML() + auditSectionHTML() + storageSectionHTML() + backupsSectionHTML() + logsSectionHTML() + securitySectionHTML();
+    }).join("") + healthSectionHTML() + metricsSectionHTML() + activitySectionHTML() + historySectionHTML() + workflowsSectionHTML() + seasonsSectionHTML() + guideSectionHTML() + apiSectionHTML() + docsSectionHTML() + auditSectionHTML() + storageSectionHTML() + backupsSectionHTML() + logsSectionHTML() + securitySectionHTML() + deploySectionHTML();
     // tab switching — WAI-ARIA tabs: roving tabindex, arrow/Home/End keys, aria-selected.
     // (only the .admin-tab buttons are tabs; the .side-group dividers are skipped)
     var tabEls = Array.prototype.slice.call(elTabs.querySelectorAll(".admin-tab"));
@@ -155,6 +156,7 @@
     initHistory();
     initLogs();
     initSecurity();
+    initDeploy();
   }
 
   // ── Backups tab (full console: repo · stats · schedule · manual · snapshots) ──
@@ -279,6 +281,89 @@
     });
     document.getElementById("bk-refresh").addEventListener("click", loadBackups);
     loadBackups();
+  }
+
+  // ── Deploy tab (console-triggered pull-deploy: running commit vs origin, deploy now) ──
+  function deploySectionHTML(){
+    return '<section class="admin-section" data-tab="__deploy__" role="tabpanel" id="panel-__deploy__" aria-labelledby="tab-__deploy__" tabindex="0">'
+      +'<div class="card" style="margin-bottom:14px"><div class="top"><span class="lbl">Running version <span id="dp-state"></span></span>'
+      +'<button id="dp-refresh" class="btn" style="padding:5px 11px">Refresh</button></div>'
+      +'<div class="def" style="margin-top:8px">branch: <span class="mono" id="dp-branch">—</span></div>'
+      +'<div class="def">running: <span class="mono" id="dp-local">—</span> <span id="dp-subject" style="color:var(--ink-2)"></span></div>'
+      +'<div class="def">origin tip: <span class="mono" id="dp-remote">—</span></div>'
+      +'<div class="def">build stamp: <span class="mono" id="dp-build">—</span> &nbsp; last deploy: <span class="mono" id="dp-last">—</span></div></div>'
+      +'<div class="card"><div class="top"><span class="lbl">Deploy now</span></div>'
+      +'<div class="desc">Pulls <span class="mono">origin/<span id="dp-branch2">main</span></span> and restarts the agent (a pre-deploy snapshot is taken first). The console disconnects briefly during the restart, then reconnects on the new build.</div>'
+      +'<div style="display:flex;gap:9px;align-items:center;flex-wrap:wrap">'
+      +'<button id="dp-deploy" class="btn primary">Deploy latest</button>'
+      +'<span id="dp-status" role="status" aria-live="polite" style="font-size:13px"></span></div></div></section>';
+  }
+
+  function renderDeploy(d){
+    if(!d) return;
+    var st=document.getElementById("dp-state");
+    if(st){
+      if(d.deploying) st.innerHTML=badge("deploying…","var(--amber)","var(--amber-wash)");
+      else if(!d.remote_reachable) st.innerHTML=badge("origin unreachable","#b91c1c","#fdeaea");
+      else if(d.up_to_date) st.innerHTML=badge("up to date","var(--good)","var(--good-wash)");
+      else st.innerHTML=badge("update available","var(--amber)","var(--amber-wash)");
+    }
+    var set=function(id,v){ var el=document.getElementById(id); if(el) el.textContent=v; };
+    set("dp-branch", d.branch||"—");
+    var b2=document.getElementById("dp-branch2"); if(b2) b2.textContent=d.branch||"main";
+    set("dp-local", d.local_short||"—");
+    set("dp-subject", d.subject?("· "+d.subject):"");
+    set("dp-remote", (d.remote_short||"—")+(d.up_to_date?"  (same)":(d.remote_reachable?"  (newer)":"")));
+    set("dp-build", d.build_commit||"—");
+    set("dp-last", d.last_deploy||"—");
+    var btn=document.getElementById("dp-deploy");
+    if(btn){ btn.disabled=!!d.deploying; btn.textContent=d.deploying?"Deploying…":(d.up_to_date?"Redeploy":"Deploy latest"); }
+  }
+
+  function loadDeploy(){
+    return fetch(API+"/deploy",{cache:"no-store"}).then(function(r){return r.json();})
+      .then(function(d){ renderDeploy(d); return d; })
+      .catch(function(){ var st=document.getElementById("dp-status"); if(st){ st.textContent="restarting…"; st.style.color="var(--ink-2)"; } return null; });
+  }
+
+  var _dpPoll=null;
+  function pollDeploy(prevLocal){
+    if(_dpPoll) clearInterval(_dpPoll);
+    var tries=0;
+    _dpPoll=setInterval(function(){
+      tries++;
+      loadDeploy().then(function(d){
+        if(d && !d.deploying){
+          var st=document.getElementById("dp-status");
+          if(st){
+            if(d.local && d.local!==prevLocal){ st.textContent="deployed ✓ now on "+d.local_short; }
+            else { st.textContent="deploy finished ✓"; }
+            st.style.color="var(--good)";
+            setTimeout(function(){ if(st) st.textContent=""; },6000);
+          }
+          clearInterval(_dpPoll); _dpPoll=null;
+        }
+      });
+      if(tries>60){ clearInterval(_dpPoll); _dpPoll=null; }   // ~3 min safety cap
+    },3000);
+  }
+
+  function initDeploy(){
+    var btn=document.getElementById("dp-deploy"); if(!btn) return;
+    var rf=document.getElementById("dp-refresh"); if(rf) rf.addEventListener("click", loadDeploy);
+    btn.addEventListener("click", function(){
+      if(!window.confirm("Deploy origin/main and restart the agent now? The console will briefly disconnect during the restart.")) return;
+      var st=document.getElementById("dp-status");
+      loadDeploy().then(function(cur){
+        var prev=(cur&&cur.local)||"";
+        btn.disabled=true;
+        var sb=document.getElementById("dp-state"); if(sb) sb.innerHTML=badge("deploying…","var(--amber)","var(--amber-wash)");
+        post(API+"/deploy",{},st,"deploy started — restarting ✓").then(function(res){
+          if(res.ok){ pollDeploy(prev); } else { btn.disabled=false; }
+        });
+      });
+    });
+    loadDeploy();
   }
 
   // ── Storage & Durability tab (data stores · sinks · retention · durability) ──

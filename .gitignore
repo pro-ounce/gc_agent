@@ -57,3 +57,7 @@ custom_skills.json
 custom_workflows.json
 balloon_overrides.json
 metrics_log.jsonl
+
+# console-triggered deploy runtime files (deploy_service)
+deploy/console-deploy.log
+deploy/.console-deploy.lock

@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from ..commons.logger import get_logger, recent_logs
 from ..routers.health import _guard  # reuse the actuator IP allow-list guard
-from ..services import backup_service, runtime_config, system_metrics
+from ..services import backup_service, deploy_service, runtime_config, system_metrics
 
 log = get_logger(__name__)
 
@@ -955,3 +955,20 @@ async def admin_toggle_schedule(request: Request):
         return backup_service.toggle_schedule(enabled)
     except backup_service.BackupError as exc:
         return JSONResponse({"detail": str(exc)}, status_code=400)
+
+
+# ── Deploy (console-triggered pull-deploy; IP-guarded like the rest of /admin) ──────────
+@router.get("/admin/deploy", summary="Deploy status — running commit vs origin, deploy in progress")
+async def admin_deploy_status(request: Request):
+    _guard(request)
+    return deploy_service.status()
+
+
+@router.post("/admin/deploy", summary="Deploy origin/<branch> now (runs pull-deploy.sh, restarts the agent)")
+async def admin_deploy_now(request: Request):
+    _guard(request)
+    try:
+        result = deploy_service.trigger()
+    except deploy_service.DeployError as exc:
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+    return JSONResponse(result, status_code=202)
