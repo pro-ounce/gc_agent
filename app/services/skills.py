@@ -107,6 +107,9 @@ SKILLS: list[Skill] = [
             "emailFlag": "N", "accountType": "L", "accountStatus": "A",
             "accountCategory": "C", "loginType": "L", "enabled": "Y", "adminFlag": "N",
             "userProfileGroupId": 581,   # "Core Profile" — the default new-user profile group
+            "accessLevel": "V",          # Viewer (least privilege); A/E/V per the ACCESS_LEVEL
+                                         # lookup. REQUIRED by USER_MAINTENANCE_PKG.USER_VALIDATIONS
+                                         # on CREATE — omitting it fails "Please Fill The Mandatory Fields".
         },
         # Computed from what the user gave, so the model needn't supply them.
         derived={"ssoUserName": ("userName",), "fullName": ("firstName", "lastName")},
@@ -120,6 +123,7 @@ SKILLS: list[Skill] = [
             "accountType": "USER_ACCOUNT_TYPES",
             "accountCategory": "USER_ACCOUNT_CATEGORIES",
             "accountStatus": "USER_ACCOUNT_STATUS",
+            "accessLevel": "ACCESS_LEVEL",   # Admin/Editor/Viewer → A/E/V; a code passes through
         },
         # Dependency chain: addUser returns no id, so fetch the created user by the username
         # we threaded in, and show that record as the result (proves output→input threading).
