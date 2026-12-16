@@ -11,15 +11,20 @@ APP_DIR="${APP_DIR:-$(dirname "$_SD")}"
 BRANCH="${BRANCH:-main}"
 
 cd "$APP_DIR"
-if ! git fetch --quiet origin "$BRANCH"; then
-  echo "$(date '+%F %T') autopull: git fetch failed" >&2
+
+# Edge-trigger the deploy cheaply: ask the remote for the branch tip with `git ls-remote`
+# (one ref query, NO objects fetched / nothing written to .git) instead of a full fetch
+# every tick. Only when the remote SHA differs do we hand off to deploy.sh, which does the
+# real fetch + reset + restart. So the common "nothing changed" tick is a single network
+# round-trip. (Interim until the push-webhook path lands — see deploy/webhook/README.md.)
+LOCAL="$(git rev-parse HEAD)"
+REMOTE="$(git ls-remote origin "refs/heads/${BRANCH}" 2>/dev/null | awk 'NR==1{print $1}')"
+if [ -z "$REMOTE" ]; then
+  echo "$(date '+%F %T') autopull: git ls-remote failed (remote unreachable?)" >&2
   exit 1
 fi
-
-LOCAL="$(git rev-parse HEAD)"
-REMOTE="$(git rev-parse "origin/${BRANCH}")"
 if [ "$LOCAL" = "$REMOTE" ]; then
-  exit 0   # nothing new — stay quiet so the timer log doesn't fill up
+  exit 0   # nothing new — no fetch, no objects written, stay quiet
 fi
 
 echo "$(date '+%F %T') autopull: ${LOCAL:0:8} -> ${REMOTE:0:8} on ${BRANCH} — deploying"
