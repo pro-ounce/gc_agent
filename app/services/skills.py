@@ -110,6 +110,9 @@ SKILLS: list[Skill] = [
             "accessLevel": "V",          # Viewer (least privilege); A/E/V per the ACCESS_LEVEL
                                          # lookup. REQUIRED by USER_MAINTENANCE_PKG.USER_VALIDATIONS
                                          # on CREATE — omitting it fails "Please Fill The Mandatory Fields".
+            "notificationFlag": "N",     # Also REQUIRED on CREATE by the deployed USER_VALIDATIONS
+                                         # mandatory check (added alongside email_flag); same safe "N"
+                                         # default as emailFlag — omitting it fails the same way.
         },
         # Computed from what the user gave, so the model needn't supply them.
         derived={"ssoUserName": ("userName",), "fullName": ("firstName", "lastName")},
