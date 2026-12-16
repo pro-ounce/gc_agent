@@ -1,0 +1,29 @@
+[Unit]
+# GC Agent push-deploy webhook receiver (event-driven replacement for
+# gc-agent-autopull.timer). Install to /etc/systemd/system/gc-agent-webhook.service.
+Description=GC Agent deploy webhook receiver (GitHub push -> deploy.sh)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Run as the checkout owner so deploy.sh's passwordless `sudo supervisorctl restart` works.
+User=gcusr
+Group=gcgrp
+WorkingDirectory=/apps/gc_agent
+# The secret is read from a 0600 file owned by gcusr — never put it inline here (this unit
+# is world-readable). Create it with:  umask 077; openssl rand -hex 32 > /apps/gc_agent/deploy/webhook/secret
+Environment=WEBHOOK_SECRET_FILE=/apps/gc_agent/deploy/webhook/secret
+Environment=WEBHOOK_PORT=9008
+Environment=DEPLOY_BRANCH=main
+Environment=DEPLOY_SCRIPT=/apps/gc_agent/deploy/deploy.sh
+ExecStart=/apps/gc_agent/bin/python /apps/gc_agent/deploy/webhook/webhook-receiver.py
+Restart=on-failure
+RestartSec=3
+# Hardening: the receiver only needs to read the checkout and run deploy.sh.
+NoNewPrivileges=no
+ProtectSystem=false
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
