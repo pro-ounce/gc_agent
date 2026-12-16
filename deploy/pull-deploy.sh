@@ -26,6 +26,35 @@ _sha() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | awk '{print $1}'; 
 cd "$APP_DIR"
 echo "==> GC Agent deploy | dir=${APP_DIR} branch=${BRANCH}"
 
+# 0. Pause the auto-deploy timer for the duration of this manual deploy. Otherwise
+#    gc-agent-autopull.timer can fire its own deploy (autopull.sh → deploy.sh) on the
+#    same commit at the same moment — a second git-reset + restart that shows up as the
+#    widget's "reconnecting / waking up" blip. Restored on exit (success OR failure) via
+#    a trap, and only if it was active to begin with — a box where the timer is
+#    intentionally off stays off. Skip with SKIP_AUTOPULL_PAUSE=1.
+AUTOPULL_TIMER="${AUTOPULL_TIMER:-gc-agent-autopull.timer}"
+AUTOPULL_SERVICE="${AUTOPULL_SERVICE:-gc-agent-autopull.service}"
+_autopull_was_active=0
+_resume_autopull() {
+  if [ "$_autopull_was_active" = "1" ]; then
+    echo "==> Resuming ${AUTOPULL_TIMER} ..."
+    sudo systemctl start "$AUTOPULL_TIMER" 2>/dev/null || true
+  fi
+}
+if [ "${SKIP_AUTOPULL_PAUSE:-0}" != "1" ] && command -v systemctl >/dev/null 2>&1 \
+    && systemctl is-active --quiet "$AUTOPULL_TIMER" 2>/dev/null; then
+  _autopull_was_active=1
+  echo "==> Pausing ${AUTOPULL_TIMER} for this deploy ..."
+  sudo systemctl stop "$AUTOPULL_TIMER" 2>/dev/null || true
+  trap _resume_autopull EXIT
+  # Let any already-running autopull deploy finish before we touch the working tree.
+  for _i in $(seq 1 30); do
+    systemctl is-active --quiet "$AUTOPULL_SERVICE" 2>/dev/null || break
+    [ "$_i" = "1" ] && echo "==> Waiting for an in-flight autopull run to finish ..."
+    sleep 2
+  done
+fi
+
 # 1. Pre-deploy snapshot (the OLD, still-running agent takes it). A failed backup aborts.
 if [ "${SKIP_SNAPSHOT:-0}" != "1" ]; then
   git fetch --quiet --prune origin "$BRANCH"
